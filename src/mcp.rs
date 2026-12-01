@@ -41,7 +41,6 @@ use crate::keyring::Unlocked;
 use crate::tokens::{AuthFail, Principal, authenticate, parse_bearer};
 use crate::user_db::{
     DateSource, Document, Level, get_document_text, list_documents, list_tags_visible, search,
-    update_document_meta_sourced,
 };
 use crate::web::AppState;
 use crate::web::ratelimit::{client_ip, mcp_ip_key, too_many_requests};
@@ -881,58 +880,39 @@ fn doc_err(e: DocError) -> ToolError {
         DocError::NotFound => NOT_FOUND.into(),
         DocError::InvalidDate => "invalid date (use YYYY-MM-DD)".into(),
         DocError::InvalidInput(msg) => return ToolError::Params(msg),
+        DocError::NotesTooLong => format!(
+            "notes too long (at most {} characters)",
+            crate::user_db::NOTES_MAX_CHARS
+        ),
+        DocError::TagNotAllowed => "tags must include an allowed tag".into(),
         DocError::Internal(e) => internal(e),
     })
 }
 
 async fn update_document(p: &Principal, a: UpdateArgs) -> Result<Value, ToolError> {
-    let p2 = p.clone();
-    let id = a.id.clone();
+    let (viewer, id) = (p.viewer(), a.id.clone());
     let date = a.date.map(|d| d.trim().to_owned());
     // Visibility, the tag rule and the write happen on one connection lock,
     // inside one blocking task.
-    let verdict = blocking(&p.unlocked, move |c| {
-        let Some((doc, _)) = visible_doc(c, &p2, &id)? else {
-            return Ok(Err(ToolError::Tool(NOT_FOUND.to_owned())));
-        };
-        if let Err(e) = validate_meta(a.title.as_deref(), None, a.tags.as_deref().unwrap_or(&[])) {
-            return Ok(Err(invalid_input(e)));
-        }
-        let mut tags = a.tags;
-        if let (Some(tags), Some(allowed)) = (tags.as_mut(), p2.allowed_tag_names(c)?) {
-            if !tags.iter().any(|t| allowed.iter().any(|x| x == t.trim())) {
-                return Ok(Err(ToolError::Tool(
-                    "tags must include an allowed tag".to_owned(),
-                )));
-            }
-            // Tags the token cannot see stay on the document.
-            for hidden in doc.tags.iter().filter(|t| !allowed.contains(t)) {
-                if !tags.iter().any(|t| t.trim() == hidden) {
-                    tags.push(hidden.clone());
-                }
-            }
-        }
+    blocking(&p.unlocked, move |c| {
         let date = date.as_deref().map(|d| (!d.is_empty()).then_some(d));
-        if let Some(Some(d)) = date
-            && let Err(e) = crate::documents::validate_date(d)
-        {
-            return Ok(Err(doc_err(e)));
-        }
-        update_document_meta_sourced(
+        Ok(crate::documents::edit_document(
             c,
+            &viewer,
             &id,
-            a.title.as_deref(),
-            date,
-            tags.as_deref(),
-            None,
-            DateSource::Ai,
+            &crate::documents::Edit {
+                title: a.title.as_deref(),
+                date,
+                tags: a.tags.as_deref(),
+                notes: None,
+                date_source: DateSource::Ai,
+            },
             now(),
-        )?;
-        Ok(Ok(()))
+        ))
     })
     .await
-    .map_err(ToolError::Tool)?;
-    verdict?;
+    .map_err(ToolError::Tool)?
+    .map_err(doc_err)?;
     Ok(json!({"id": a.id, "updated": true}))
 }
 
@@ -1154,23 +1134,24 @@ async fn set_transcription(
 
 async fn set_notes(p: &Principal, a: NotesArgs) -> Result<Value, ToolError> {
     let notes = a.notes.trim().to_owned();
-    if notes.chars().count() > crate::user_db::NOTES_MAX_CHARS {
-        return Err(ToolError::Tool(format!(
-            "notes too long (at most {} characters)",
-            crate::user_db::NOTES_MAX_CHARS
-        )));
-    }
-    let (p2, id) = (p.clone(), a.id.clone());
-    let done = blocking(&p.unlocked, move |c| {
-        if visible_doc(c, &p2, &id)?.is_none() {
-            return Ok(false);
-        }
-        crate::user_db::set_notes(c, &id, &notes, now())?;
-        Ok(true)
+    let (viewer, id) = (p.viewer(), a.id.clone());
+    blocking(&p.unlocked, move |c| {
+        Ok(crate::documents::edit_document(
+            c,
+            &viewer,
+            &id,
+            &crate::documents::Edit {
+                title: None,
+                date: None,
+                tags: None,
+                notes: Some(&notes),
+                date_source: DateSource::Ai,
+            },
+            now(),
+        ))
     })
-    .await?;
-    if !done {
-        return Err(ToolError::Tool(NOT_FOUND.into()));
-    }
+    .await
+    .map_err(ToolError::Tool)?
+    .map_err(doc_err)?;
     Ok(json!({"id": a.id, "updated": true}))
 }

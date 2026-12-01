@@ -127,6 +127,9 @@ pub(super) fn doc_error(e: DocError) -> Response {
         DocError::NotFound => StatusCode::NOT_FOUND.into_response(),
         DocError::InvalidDate => json_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid date"),
         DocError::InvalidInput(msg) => json_error(StatusCode::UNPROCESSABLE_ENTITY, msg),
+        e @ (DocError::NotesTooLong | DocError::TagNotAllowed) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())
+        }
         DocError::Internal(e) => internal(e),
     }
 }
@@ -1359,40 +1362,40 @@ struct EditForm {
 }
 
 async fn edit(
-    State(state): State<AppState>,
     CurrentUser(session): CurrentUser,
     Path(id): Path<String>,
     headers: HeaderMap,
     CsrfForm(form): CsrfForm<EditForm>,
 ) -> Response {
-    match visible(&session.unlocked, &id, Level::Metadata).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(r) => return r,
-    }
     let title = form.title.trim().to_owned();
     let date = form.date.trim().to_owned();
     let tags = parse_tags(&form.tags);
     let notes = form.notes.trim().to_owned();
-    if notes.chars().count() > crate::user_db::NOTES_MAX_CHARS {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, "Notes are too long");
-    }
-    let (docs, u, doc_id) = (state.docs.clone(), session.unlocked.clone(), id.clone());
+    let (u, doc_id) = (session.unlocked.clone(), id.clone());
     let result = tokio::task::spawn_blocking(move || {
-        docs.update_with_notes(
-            &u,
-            &doc_id,
-            (!title.is_empty()).then_some(title.as_str()),
-            Some((!date.is_empty()).then_some(date.as_str())),
-            Some(&tags),
-            &notes,
-            now(),
-        )
+        u.with_db(|c| {
+            crate::documents::edit_document(
+                c,
+                &Viewer::web(),
+                &doc_id,
+                &crate::documents::Edit {
+                    title: (!title.is_empty()).then_some(title.as_str()),
+                    date: Some((!date.is_empty()).then_some(date.as_str())),
+                    tags: Some(&tags),
+                    notes: Some(&notes),
+                    date_source: crate::user_db::DateSource::User,
+                },
+                now(),
+            )
+        })
     })
     .await;
     match result {
         Ok(Ok(())) => redirect_to(&headers, &format!("/documents/{id}")),
         Ok(Err(DocError::InvalidDate)) => err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid date"),
+        Ok(Err(DocError::NotesTooLong)) => {
+            err(StatusCode::UNPROCESSABLE_ENTITY, "Notes are too long")
+        }
         Ok(Err(e)) => doc_error(e),
         Err(e) => internal(e),
     }

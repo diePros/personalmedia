@@ -16,8 +16,8 @@ use crate::crypto::{Key32, aad, unwrap_key, wrap_key};
 use crate::keyring::{Unlocked, user_dir};
 use crate::quota::{QuotaError, Quotas, Reservation, UPLOAD_OVERHEAD, upload_reservation};
 use crate::user_db::{
-    Document, ListFilter, NewDocument, TextStatus, delete_document, find_by_sha256_visible,
-    get_document, insert_document_sourced, set_text, update_document_meta,
+    DateSource, Document, ListFilter, NewDocument, TextStatus, Viewer, delete_document,
+    find_by_sha256_visible, get_document, insert_document_sourced, set_text,
 };
 
 /// Queue for text extraction, implemented by the extraction workers.
@@ -67,6 +67,12 @@ pub enum DocError {
     /// A text field is over its length cap (see [`validate_meta`]).
     #[error("{0}")]
     InvalidInput(&'static str),
+    /// The notes are over [`crate::user_db::NOTES_MAX_CHARS`].
+    #[error("notes too long")]
+    NotesTooLong,
+    /// A token with a tag allow-list edited the tags to none it may use.
+    #[error("tags must include an allowed tag")]
+    TagNotAllowed,
     #[error("internal error: {0}")]
     Internal(anyhow::Error),
 }
@@ -118,6 +124,66 @@ pub const TITLE_MAX_CHARS: usize = 300;
 pub const FILENAME_MAX_CHARS: usize = 255;
 pub const TAGS_MAX: usize = 50;
 pub const TAG_MAX_CHARS: usize = 64;
+
+/// What an edit changes. `None` leaves a field alone.
+pub struct Edit<'a> {
+    pub title: Option<&'a str>,
+    /// `Some(None)` clears the date.
+    pub date: Option<Option<&'a str>>,
+    pub tags: Option<&'a [String]>,
+    pub notes: Option<&'a str>,
+    /// Whose change a changed date is recorded as.
+    pub date_source: DateSource,
+}
+
+/// Edits a document on behalf of `viewer`, on the open connection: the
+/// visibility check, the validation, the tag rule and the write happen under
+/// the caller's one lock. A document the viewer may not see is `NotFound`.
+///
+/// A viewer with a tag allow-list must keep at least one allowed tag, and the
+/// tags it cannot see stay on the document.
+pub fn edit_document(
+    c: &rusqlite::Connection,
+    viewer: &Viewer,
+    id: &str,
+    edit: &Edit<'_>,
+    now: i64,
+) -> Result<(), DocError> {
+    let seen = viewer.document(c, id)?.ok_or(DocError::NotFound)?;
+    validate_meta(edit.title, None, edit.tags.unwrap_or_default())?;
+    if let Some(Some(d)) = edit.date {
+        validate_date(d)?;
+    }
+    if edit
+        .notes
+        .is_some_and(|n| n.chars().count() > crate::user_db::NOTES_MAX_CHARS)
+    {
+        return Err(DocError::NotesTooLong);
+    }
+    let mut tags = edit.tags.map(<[String]>::to_vec);
+    if let (Some(tags), Some(allowed)) = (tags.as_mut(), viewer.allowed_tag_names(c)?) {
+        if !tags.iter().any(|t| allowed.iter().any(|a| a == t.trim())) {
+            return Err(DocError::TagNotAllowed);
+        }
+        // Tags the viewer cannot see stay on the document.
+        for hidden in seen.doc.tags.iter().filter(|t| !allowed.contains(t)) {
+            if !tags.iter().any(|t| t.trim() == hidden) {
+                tags.push(hidden.clone());
+            }
+        }
+    }
+    crate::user_db::update_document_meta_sourced(
+        c,
+        id,
+        edit.title,
+        edit.date,
+        tags.as_deref(),
+        edit.notes,
+        edit.date_source,
+        now,
+    )?;
+    Ok(())
+}
 
 /// Title <= 300 chars, filename <= 255, at most 50 tags of <= 64 chars each
 /// (after trimming; empty tags do not count).
@@ -461,67 +527,6 @@ impl Documents {
             Err(e) => return Err(e.into()),
         }
         u.with_db(|c| delete_document(c, id))
-            .map_err(DocError::Internal)
-    }
-
-    pub fn update(
-        &self,
-        u: &Unlocked,
-        id: &str,
-        title: Option<&str>,
-        date: Option<Option<&str>>,
-        tags: Option<&[String]>,
-        now: i64,
-    ) -> Result<(), DocError> {
-        if let Some(Some(d)) = date {
-            validate_date(d)?;
-        }
-        validate_meta(title, None, tags.unwrap_or_default())?;
-        u.with_db(|c| get_document(c, id))
-            .map_err(DocError::Internal)?
-            .ok_or(DocError::NotFound)?;
-        u.with_db(|c| update_document_meta(c, id, title, date, tags, now))
-            .map_err(DocError::Internal)
-    }
-
-    /// [`Documents::update`] and the notes in one transaction: either all of
-    /// it is saved or none.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_with_notes(
-        &self,
-        u: &Unlocked,
-        id: &str,
-        title: Option<&str>,
-        date: Option<Option<&str>>,
-        tags: Option<&[String]>,
-        notes: &str,
-        now: i64,
-    ) -> Result<(), DocError> {
-        if let Some(Some(d)) = date {
-            validate_date(d)?;
-        }
-        validate_meta(title, None, tags.unwrap_or_default())?;
-        if notes.chars().count() > crate::user_db::NOTES_MAX_CHARS {
-            return Err(DocError::InvalidInput("notes too long"));
-        }
-        u.with_db(|c| get_document(c, id))
-            .map_err(DocError::Internal)?
-            .ok_or(DocError::NotFound)?;
-        u.with_db(|c| {
-            crate::user_db::update_document_meta_notes(c, id, title, date, tags, Some(notes), now)
-        })
-        .map_err(DocError::Internal)
-    }
-
-    /// Replace the notes of a document (at most [`NOTES_MAX_CHARS`] characters).
-    pub fn set_notes(&self, u: &Unlocked, id: &str, notes: &str, now: i64) -> Result<(), DocError> {
-        if notes.chars().count() > crate::user_db::NOTES_MAX_CHARS {
-            return Err(DocError::InvalidInput("notes too long"));
-        }
-        u.with_db(|c| get_document(c, id))
-            .map_err(DocError::Internal)?
-            .ok_or(DocError::NotFound)?;
-        u.with_db(|c| crate::user_db::set_notes(c, id, notes, now))
             .map_err(DocError::Internal)
     }
 

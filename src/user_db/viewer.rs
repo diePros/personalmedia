@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use super::access::{AccessFilter, Channel, Level, effective_level};
-use super::documents::{Document, ListFilter, get_document_visible};
+use super::documents::{Document, ListFilter, get_document_visible, list_tags};
 
 /// A document as a viewer sees it.
 pub struct Seen {
@@ -68,5 +68,18 @@ impl Viewer {
         };
         let level = effective_level(c, id, self.channel, self.cap)?;
         Ok(Some(Seen { doc, level }))
+    }
+
+    /// Names of the allowed tags in allow-list order (`None` = no restriction).
+    pub fn allowed_tag_names(&self, c: &Connection) -> Result<Option<Vec<String>>> {
+        let Some(ids) = &self.tag_allow else {
+            return Ok(None);
+        };
+        let all = list_tags(c)?;
+        Ok(Some(
+            ids.iter()
+                .filter_map(|id| all.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()))
+                .collect(),
+        ))
     }
 }

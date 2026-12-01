@@ -18,7 +18,7 @@ use crate::keyring::Unlocked;
 use crate::system_db::{OauthTokenRow, SystemDb};
 use crate::user_db::{
     Access, Content, GrantInfo, Level, ListFilter, TokenMeta, TokenScope, Viewer,
-    delete_token_meta, get_token_meta, insert_token_meta, list_tags, touch_token,
+    delete_token_meta, get_token_meta, insert_token_meta, touch_token,
 };
 use crate::web::AppState;
 
@@ -125,15 +125,7 @@ impl Principal {
         &self,
         conn: &rusqlite::Connection,
     ) -> anyhow::Result<Option<Vec<String>>> {
-        let Some(ids) = &self.scope.tags else {
-            return Ok(None);
-        };
-        let all = list_tags(conn)?;
-        Ok(Some(
-            ids.iter()
-                .filter_map(|id| all.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()))
-                .collect(),
-        ))
+        self.viewer().allowed_tag_names(conn)
     }
 
     /// For a token with a tag allow-list: `tags` with the first allowed tag
