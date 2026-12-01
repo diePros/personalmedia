@@ -29,3 +29,9 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 **Remembered device**: a browser that can resume a session without a password. It is a system-db token row (what grants access) plus a metadata row in the user's db. The system row is revoked first.
 
 **Device revocation**: removing remembered devices and ending the sessions that depend on them, through `devices::revoke` (`src/devices.rs`). Scopes: named devices, all other devices, all devices. The system row goes first, then the metadata, then the sessions; sessions of the targeted devices end even if the storage fails, and only the acting user's own sessions can end. The session in use keeps running but loses its device link. Handlers only map the outcome to a page and a cookie.
+
+## Search
+
+**Meaning search**: search by embedding similarity instead of words (MCP `semantic_search`, the web "by meaning" search). One pipeline, `meaning::search` (`src/meaning.rs`): model available? anything visible? embed the query, find the best passage per document. Each surface maps the outcome (unavailable, or hits) to its own vocabulary. Only documents at Full on the viewer's channel and with the semantic index switch at Full take part.
+
+**Embedder**: what the pipeline needs from the model (available? embed a query). The real model is `embed::Engine`; tests use a fake.

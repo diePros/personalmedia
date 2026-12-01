@@ -640,14 +640,6 @@ async fn semantic_search(
     if a.query.trim().is_empty() {
         return Err(ToolError::Tool("query must not be empty".into()));
     }
-    // Never download the model on a query.
-    let engine = state.engine.clone();
-    let probe = engine.clone();
-    match tokio::task::spawn_blocking(move || probe.is_available()).await {
-        Ok(true) => {}
-        Ok(false) => return Err(ToolError::Tool(NO_INDEX.into())),
-        Err(e) => return Err(ToolError::Tool(internal(e))),
-    }
     let f = ListFilter {
         tags_all: a.tags,
         date_from: clean(a.date_from),
@@ -655,62 +647,30 @@ async fn semantic_search(
         ..ListFilter::default()
     };
     let limit = a.limit.unwrap_or(8).clamp(1, 20) as usize;
-    // Nothing visible (or a filter on a foreign tag): answer without loading
-    // the model. This reveals nothing the caller cannot see anyway.
-    let viewer = p.viewer();
-    let scoped = {
-        let viewer = viewer.clone();
-        blocking(&p.unlocked, move |c| {
-            let Some(f) = viewer.scoped(c, f)? else {
-                return Ok(None);
-            };
-            Ok(crate::user_db::vectors::has_candidates(c, &f)?.then_some(f))
-        })
-        .await
-        .map_err(ToolError::Tool)?
-    };
-    let Some(f) = scoped else {
-        return Ok(Value::Array(vec![]));
-    };
-    let query = a.query;
-    let qv = match tokio::task::spawn_blocking(move || engine.embed_query(&query)).await {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "semantic query embedding failed");
-            return Err(ToolError::Tool(NO_INDEX.into()));
-        }
-        Err(e) => return Err(ToolError::Tool(internal(e))),
-    };
-    let hits = blocking(&p.unlocked, move |c| {
-        let hits = crate::user_db::vectors::search(c, &qv, &f, limit)?;
-        let mut docs = Vec::with_capacity(hits.len());
-        let mut rest = Vec::with_capacity(hits.len());
-        for (doc, score, chunk) in hits {
-            let text = get_document_text(c, &doc.id)?.unwrap_or_default();
-            rest.push((
-                score,
-                crate::user_db::vectors::passage(&text, chunk.start, chunk.end, PASSAGE_MAX_CHARS),
-            ));
-            docs.push(doc);
-        }
-        viewer.redact_tags(c, &mut docs)?;
-        Ok(docs
-            .into_iter()
-            .zip(rest)
-            .map(|(doc, (score, passage))| (doc, score, passage))
-            .collect::<Vec<_>>())
-    })
+    let outcome = crate::meaning::search(
+        state.engine.clone(),
+        &p.unlocked,
+        &p.viewer(),
+        f,
+        a.query,
+        limit,
+        PASSAGE_MAX_CHARS,
+    )
     .await
-    .map_err(ToolError::Tool)?;
+    .map_err(|e| ToolError::Tool(internal(e)))?;
+    let hits = match outcome {
+        crate::meaning::Outcome::Unavailable => return Err(ToolError::Tool(NO_INDEX.into())),
+        crate::meaning::Outcome::Hits(hits) => hits,
+    };
     Ok(Value::Array(
         hits.into_iter()
-            .map(|(doc, score, passage)| {
-                let mut m = doc_json(&doc);
+            .map(|h| {
+                let mut m = doc_json(&h.doc);
                 m.insert(
                     "score".into(),
-                    json!((f64::from(score) * 1000.0).round() / 1000.0),
+                    json!((f64::from(h.score) * 1000.0).round() / 1000.0),
                 );
-                m.insert("passage".into(), json!(passage));
+                m.insert("passage".into(), json!(h.passage));
                 Value::Object(m)
             })
             .collect(),

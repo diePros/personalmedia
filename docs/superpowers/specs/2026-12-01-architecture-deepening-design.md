@@ -9,7 +9,7 @@ Output of the 2026-12-01 architecture review. Vocabulary: module, interface, dep
 | 3 | Device revocation lifecycle | implemented on `refactor/device-revocation` |
 | 2 | Document visibility and mutation (Viewer) | implemented on `refactor/document-access` |
 | 6 | Tag-scope policy into the Viewer / Principal | implemented on `refactor/tag-scope` |
-| 1 | One semantic-search pipeline for MCP and web | not designed (after 2) |
+| 1 | One semantic-search pipeline for MCP and web | implemented on `refactor/meaning-search` |
 | 5 | Pull search/list orchestration out of `web/docs.rs` | not designed (after 1) |
 | 4 | Date detection lifecycle (backfill) | not designed, independent, any time |
 
@@ -118,3 +118,12 @@ Decisions: the three remaining tag rules are `Viewer` methods that take the open
 - `Viewer::tags_for_upload(conn, tags)`: keeps an allowed tag or adds the first one; fails when none exists.
 - Gone: `mcp.rs` `restrict_tags` and `tags_filter_allowed`, `Principal::allowed_tag_names`, `tags_for_upload` and `filter`, and the `visible_doc` pass-through.
 - Known, accepted: `scoped` compares filter tags exactly while upload and edit compare trimmed tags (it fails closed); each method rescans the tag table once.
+
+## Candidate 1: meaning search (as built)
+
+Decisions: one async operation owns the pipeline; an `Embedder` trait is the seam (real `embed::Engine`, fake in tests, so the pipeline needs no model files); each adapter keeps its own query rule (MCP rejects over 1000 characters, web truncates); word search stays out (candidate 5); real-model tests that only re-test pipeline behavior are pruned, one real-model end-to-end test stays per adapter.
+
+- `meaning::search(engine, unlocked, viewer, criteria, text, limit, passage_max) -> Outcome`. `Outcome` is `Unavailable` (model missing or embedding failed) or `Hits` (possibly empty). Planned as three outcomes; "nothing visible" and "no match" collapsed into an empty `Hits` because neither adapter tells them apart.
+- Inside: probe the model (never downloads), apply `Viewer::scoped` and skip the model entirely when nothing visible is indexed, embed, vector search, passages, redact tag names once per batch. The web adapter now gets the tag rules for free.
+- Stays in the adapters: query limits, the web "one meaning slot per session" rule, match percentage, HTML escaping, notices, JSON shape.
+- Tests: `tests/meaning.rs` (8, fake model). Deleted: `mcp_semantic::semantic_search_without_candidates_does_not_load_the_model`, `web_semantic::web_semantic_search_respects_switchboard`; `mcp_semantic` non-full test trimmed to token gating.
