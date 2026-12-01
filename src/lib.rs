@@ -3,6 +3,7 @@ pub mod config;
 pub mod crypto;
 pub mod dates;
 pub mod devices;
+pub mod document_date;
 pub mod documents;
 pub mod embed;
 pub mod export;

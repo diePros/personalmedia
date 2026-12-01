@@ -100,10 +100,12 @@ const MCP_WRITE_PERMITS: usize = 2;
 pub const SHARE_PERMITS: usize = 2;
 
 /// Work done on every fresh unlock: drop OAuth grant metadata whose token
-/// rows are gone, then let the extraction queue pick up pending documents.
+/// rows are gone, let the extraction queue pick up pending documents and start the date backfill.
 struct UnlockHooks {
     queue: ExtractQueue,
     sys: Arc<SystemDb>,
+    /// Start the one-time date backfill on each unlock.
+    date_backfill: bool,
 }
 
 impl crate::keyring::OnUnlock for UnlockHooks {
@@ -114,6 +116,9 @@ impl crate::keyring::OnUnlock for UnlockHooks {
             Err(e) => tracing::warn!(error = %e, "could not prune orphaned grants"),
         }
         self.queue.unlocked(u);
+        if self.date_backfill {
+            crate::document_date::spawn_backfill(u);
+        }
     }
 }
 
@@ -139,6 +144,7 @@ impl AppState {
             Arc::new(UnlockHooks {
                 queue: queue.clone(),
                 sys: sys.clone(),
+                date_backfill: cfg.date_backfill_on_unlock,
             }),
         ));
         let accounts = Arc::new(Accounts::new(&cfg, sys.clone(), keyring.clone()));

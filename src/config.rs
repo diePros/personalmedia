@@ -31,6 +31,9 @@ pub struct Config {
     /// The owner's shared iCloud link to the PMS iOS Shortcut
     /// (`PM_IOS_SHORTCUT_URL`); `None` when unset or not a valid link.
     pub ios_shortcut_url: Option<String>,
+    /// Start the one-time date backfill on every unlock. Tests turn it off and
+    /// run it themselves.
+    pub date_backfill_on_unlock: bool,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -139,6 +142,7 @@ impl Config {
                     None
                 }
             }),
+            date_backfill_on_unlock: true,
         })
     }
 
@@ -169,6 +173,7 @@ impl Config {
             },
             oauth_extra_redirect_hosts: Vec::new(),
             ios_shortcut_url: None,
+            date_backfill_on_unlock: false,
         }
     }
 }
