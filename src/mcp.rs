@@ -37,11 +37,11 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
+use crate::find::{Mode, Outcome, Request as FindRequest, find};
 use crate::keyring::Unlocked;
 use crate::tokens::{AuthFail, Principal, authenticate, parse_bearer};
 use crate::user_db::{
-    DateSource, Document, Level, ListFilter, Seen, Viewer, get_document_text, list_documents,
-    list_tags_visible, search,
+    DateSource, Document, Level, ListFilter, Seen, Viewer, get_document_text, list_tags_visible,
 };
 use crate::web::AppState;
 use crate::web::ratelimit::{client_ip, mcp_ip_key, too_many_requests};
@@ -568,34 +568,30 @@ async fn search_documents(p: &Principal, a: SearchArgs) -> Result<Value, String>
     if a.query.trim().is_empty() {
         return Err("query must not be empty".into());
     }
-    let f = ListFilter {
-        tags_all: a.tags,
-        date_from: clean(a.date_from),
-        date_to: clean(a.date_to),
-        limit: a.limit.unwrap_or(20).clamp(1, 50),
-        ..ListFilter::default()
+    let request = FindRequest {
+        mode: Mode::Words(a.query),
+        criteria: ListFilter {
+            tags_all: a.tags,
+            date_from: clean(a.date_from),
+            date_to: clean(a.date_to),
+            ..ListFilter::default()
+        },
+        newest: false,
+        limit: a.limit.unwrap_or(20).clamp(1, 50) as usize,
+        offset: 0,
     };
-    let query = a.query;
-    let viewer = p.viewer();
-    let hits = blocking(&p.unlocked, move |c| {
-        let Some(f) = viewer.scoped(c, f)? else {
-            return Ok(vec![]);
-        };
-        let mut hits = search(c, &query, &f)?;
-        let mut docs: Vec<Document> = hits.iter().map(|h| h.doc.clone()).collect();
-        viewer.redact_tags(c, &mut docs)?;
-        for (h, d) in hits.iter_mut().zip(docs) {
-            h.doc = d;
-        }
-        Ok(hits)
-    })
-    .await?;
-    let out: Vec<Value> = hits
+    let Outcome::Found { items, .. } = find(&p.unlocked, &p.viewer(), request)
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(Value::Array(vec![]));
+    };
+    let out: Vec<Value> = items
         .into_iter()
         .map(|h| {
             let mut m = doc_json(&h.doc);
             // Snippets are content: only for documents readable at Full.
-            if h.level == Level::Full
+            if h.level == Some(Level::Full)
                 && let Some(s) = h.snippet
             {
                 m.insert("snippet".into(), json!(s.replace(['\u{2}', '\u{3}'], "")));
@@ -678,25 +674,26 @@ async fn semantic_search(
 }
 
 async fn list_docs(p: &Principal, a: ListArgs) -> Result<Value, String> {
-    let f = ListFilter {
-        tags_all: a.tags,
-        date_from: clean(a.date_from),
-        date_to: clean(a.date_to),
-        needs_transcription: a.needs_transcription.unwrap_or(false),
-        limit: a.limit.unwrap_or(50).clamp(1, 100),
-        offset: a.offset.unwrap_or(0),
-        ..ListFilter::default()
+    let request = FindRequest {
+        mode: Mode::List,
+        criteria: ListFilter {
+            tags_all: a.tags,
+            date_from: clean(a.date_from),
+            date_to: clean(a.date_to),
+            needs_transcription: a.needs_transcription.unwrap_or(false),
+            ..ListFilter::default()
+        },
+        newest: false,
+        limit: a.limit.unwrap_or(50).clamp(1, 100) as usize,
+        offset: a.offset.unwrap_or(0) as usize,
     };
-    let viewer = p.viewer();
-    let docs = blocking(&p.unlocked, move |c| {
-        let Some(f) = viewer.scoped(c, f)? else {
-            return Ok(vec![]);
-        };
-        let mut docs = list_documents(c, &f)?;
-        viewer.redact_tags(c, &mut docs)?;
-        Ok(docs)
-    })
-    .await?;
+    let docs: Vec<Document> = match find(&p.unlocked, &p.viewer(), request)
+        .await
+        .map_err(internal)?
+    {
+        Outcome::Found { items, .. } => items.into_iter().map(|i| i.doc).collect(),
+        Outcome::Unavailable => vec![],
+    };
     Ok(Value::Array(
         docs.iter().map(|d| Value::Object(doc_json(d))).collect(),
     ))

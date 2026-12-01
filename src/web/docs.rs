@@ -33,12 +33,12 @@ use serde::Deserialize;
 use super::session::{AuthRejection, CsrfForm, CurrentUser, NoFields};
 use super::{AppState, CspOverride, Page, is_htmx, render};
 use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
+use crate::find::{Found, Mode, Outcome, Request as FindRequest, find};
 use crate::keyring::Unlocked;
 use crate::user_db::vectors::embed_status_words;
 use crate::user_db::{
     Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides, effective_level,
-    get_access_defaults, get_document, list_documents, list_tags_visible, search,
-    set_document_access,
+    get_access_defaults, get_document, list_tags_visible, set_document_access,
 };
 
 const PAGE_SIZE: u32 = 50;
@@ -709,66 +709,6 @@ fn page_url(base: &str, q: &ListQuery, page: u32) -> String {
     )
 }
 
-/// Search by meaning: the results (or a notice) for `text`, never paged.
-async fn meaning_results(
-    state: &AppState,
-    session: &super::session::Session,
-    mut filter: ListFilter,
-    text: String,
-) -> Result<ResultsView, Response> {
-    let mut results = ResultsView {
-        notice: None,
-        rows: vec![],
-        searching: true,
-        page_no: 1,
-        prev_url: None,
-        next_url: None,
-    };
-    filter.limit = 0;
-    filter.offset = 0;
-    // With a tag or date filter, "nothing indexed" would mislead.
-    let filtered = !filter.tags_all.is_empty()
-        || filter.date_from.is_some()
-        || filter.date_to.is_some()
-        || filter.needs_transcription;
-    let text: String = text.chars().take(MEANING_QUERY_MAX).collect();
-    let outcome = crate::meaning::search(
-        state.engine.clone(),
-        &session.unlocked,
-        &Viewer::web(),
-        filter,
-        text,
-        MEANING_LIMIT,
-        MEANING_PASSAGE_MAX,
-    )
-    .await
-    .map_err(internal)?;
-    let hits = match outcome {
-        crate::meaning::Outcome::Unavailable => {
-            results.notice = Some(MEANING_NO_MODEL);
-            return Ok(results);
-        }
-        crate::meaning::Outcome::Hits(hits) => hits,
-    };
-    if hits.is_empty() {
-        // Every document with vectors scores; none means nothing is indexed.
-        results.notice = Some(if filtered {
-            MEANING_NO_MATCH
-        } else {
-            MEANING_NO_INDEX
-        });
-    }
-    results.rows = hits
-        .into_iter()
-        .map(|h| Row {
-            snippet: Some(escape_html(&h.passage)),
-            match_pct: Some(match_pct(h.score)),
-            ..row_of(h.doc)
-        })
-        .collect();
-    Ok(results)
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Surface {
     Documents,
@@ -784,8 +724,28 @@ impl Surface {
     }
 }
 
-/// Query params to a filter and a results view; shared by `/documents` and
-/// `/search`. `Err` is a finished response (busy slot, database error).
+/// A found document as a table row. A meaning hit carries its passage and
+/// match percentage, a word hit its snippet (and says when only the metadata
+/// is readable).
+fn row_for(item: Found, meaning: bool) -> Row {
+    if meaning {
+        Row {
+            snippet: item.snippet.as_deref().map(escape_html),
+            match_pct: item.score.map(match_pct),
+            ..row_of(item.doc)
+        }
+    } else {
+        Row {
+            metadata_only: item.level.is_some_and(|l| l < Level::Full),
+            snippet: item.snippet.as_deref().map(snippet_html),
+            ..row_of(item.doc)
+        }
+    }
+}
+
+/// Query params to a request for `find` and a results view; shared by
+/// `/documents` and `/search`. `Err` is a finished response (busy slot,
+/// database error).
 async fn run_query(
     state: &AppState,
     session: &super::session::Session,
@@ -800,23 +760,21 @@ async fn run_query(
         .unwrap_or(1)
         .min(100_000);
     let q = non_empty(&query.q);
-    let mut filter = web_filter();
-    filter.tags_all = non_empty(&query.tag).into_iter().collect();
-    filter.date_from = non_empty(&query.from);
-    filter.date_to = non_empty(&query.to);
-    filter.needs_transcription = needs_transcription_on(query);
-    filter.sort_newest = query.newest();
-    filter.limit = PAGE_SIZE + 1; // one extra row tells whether there is a next page
-    filter.offset = (page_no - 1) * PAGE_SIZE;
-
-    let tag_filter = web_filter();
+    let criteria = ListFilter {
+        tags_all: non_empty(&query.tag).into_iter().collect(),
+        date_from: non_empty(&query.from),
+        date_to: non_empty(&query.to),
+        needs_transcription: needs_transcription_on(query),
+        ..ListFilter::default()
+    };
+    // With a tag or date filter, "nothing indexed" would mislead.
+    let narrows = criteria.narrows();
     // Nothing to search for: the Search page shows only its hint.
     let idle = surface == Surface::Search && !query.is_active();
     let meaning = q.is_some() && query.mode.as_deref() == Some("meaning");
-    let mut meaning_view: Option<ResultsView> = None;
-    if meaning {
-        // One meaning query per session at a time.
-        let Some(_slot) = state.sessions.try_begin_meaning(&session.id) else {
+    // One meaning query per session at a time.
+    let _slot = if meaning {
+        let Some(slot) = state.sessions.try_begin_meaning(&session.id) else {
             let results = ResultsView {
                 notice: Some(MEANING_BUSY),
                 rows: vec![],
@@ -829,54 +787,85 @@ async fn run_query(
             *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
             return Err(resp);
         };
-        let mut view = meaning_results(
-            state,
-            session,
-            filter.clone(),
-            q.clone().unwrap_or_default(),
-        )
-        .await?;
-        if query.newest() {
-            view.rows.sort_by(|a, b| {
-                b.created_at
-                    .cmp(&a.created_at)
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-        }
-        meaning_view = Some(view);
-    }
-    let search_text = if meaning { None } else { q.clone() };
-    let loaded = db(&session.unlocked, move |c| {
-        let rows: anyhow::Result<Vec<Row>> = match &search_text {
-            _ if idle => Ok(vec![]),
-            Some(text) => search(c, text, &filter).map(|hits| {
-                hits.into_iter()
-                    .map(|h| Row {
-                        metadata_only: h.level < Level::Full,
-                        snippet: h.snippet.as_deref().map(snippet_html),
-                        ..row_of(h.doc)
-                    })
-                    .collect()
-            }),
-            None if meaning => Ok(vec![]),
-            None => list_documents(c, &filter).map(|d| d.into_iter().map(row_of).collect()),
-        };
-        // Only the Search page has a tag filter.
-        let tags = if surface == Surface::Search {
-            list_tags_visible(c, &tag_filter)
-        } else {
-            Ok(vec![])
-        };
-        rows.and_then(|r| tags.map(|t| (r, t)))
-    })
-    .await;
-    let (mut rows, tags) = match loaded {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return Err(internal(e)),
-        Err(r) => return Err(r),
+        Some(slot)
+    } else {
+        None
     };
-    let has_next = rows.len() > PAGE_SIZE as usize;
-    rows.truncate(PAGE_SIZE as usize);
+
+    let mut rows: Vec<Row> = vec![];
+    let mut has_next = false;
+    let mut meaning_view: Option<ResultsView> = None;
+    if !idle {
+        let mode = match &q {
+            Some(text) if meaning => Mode::Meaning {
+                engine: state.engine.clone(),
+                text: text.chars().take(MEANING_QUERY_MAX).collect(),
+                limit: MEANING_LIMIT,
+                passage_max: MEANING_PASSAGE_MAX,
+            },
+            Some(text) => Mode::Words(text.clone()),
+            None => Mode::List,
+        };
+        let request = FindRequest {
+            mode,
+            criteria,
+            newest: query.newest(),
+            limit: PAGE_SIZE as usize,
+            offset: ((page_no - 1) * PAGE_SIZE) as usize,
+        };
+        let outcome = find(&session.unlocked, &Viewer::web(), request)
+            .await
+            .map_err(internal)?;
+        let meaning_base = || ResultsView {
+            notice: None,
+            rows: vec![],
+            searching: true,
+            page_no: 1,
+            prev_url: None,
+            next_url: None,
+        };
+        match outcome {
+            Outcome::Unavailable => {
+                meaning_view = Some(ResultsView {
+                    notice: Some(MEANING_NO_MODEL),
+                    ..meaning_base()
+                });
+            }
+            Outcome::Found { items, .. } if meaning => {
+                let rows: Vec<Row> = items.into_iter().map(|i| row_for(i, true)).collect();
+                // Every document with vectors scores; none means nothing is
+                // indexed.
+                let notice = rows.is_empty().then_some(if narrows {
+                    MEANING_NO_MATCH
+                } else {
+                    MEANING_NO_INDEX
+                });
+                meaning_view = Some(ResultsView {
+                    notice,
+                    rows,
+                    ..meaning_base()
+                });
+            }
+            Outcome::Found {
+                items,
+                has_next: more,
+            } => {
+                rows = items.into_iter().map(|i| row_for(i, false)).collect();
+                has_next = more;
+            }
+        }
+    }
+    // Only the Search page has a tag filter.
+    let tags = if surface == Surface::Search {
+        let loaded = db(&session.unlocked, move |c| {
+            list_tags_visible(c, &web_filter())
+        })
+        .await?
+        .map_err(internal)?;
+        loaded.into_iter().map(|(_, n)| n).collect()
+    } else {
+        vec![]
+    };
     let base = surface.base();
     let results = meaning_view.unwrap_or_else(|| ResultsView {
         notice: idle.then_some(SEARCH_HINT),
@@ -886,7 +875,7 @@ async fn run_query(
         prev_url: (page_no > 1).then(|| page_url(base, query, page_no - 1)),
         next_url: has_next.then(|| page_url(base, query, page_no + 1)),
     });
-    Ok((results, tags.into_iter().map(|(_, n)| n).collect()))
+    Ok((results, tags))
 }
 
 fn vary_htmx(mut resp: Response) -> Response {
