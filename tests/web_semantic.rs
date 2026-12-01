@@ -199,6 +199,28 @@ async fn web_semantic_search_finds_cross_language_match() {
     assert!(full.contains("value=\"meaning\" checked"), "{full}");
 }
 
+/// End to end with the real model: the web adapter hands the pipeline the
+/// owner's web view. (The rules themselves are tested in `tests/meaning.rs`.)
+#[tokio::test(flavor = "multi_thread")]
+async fn web_semantic_search_respects_switchboard() {
+    let Some(m) = models_dir() else {
+        eprintln!("SKIP web_semantic_search_respects_switchboard: no model");
+        return;
+    };
+    let f = Fx::new(Some(m));
+    let text = "Die Katze schläft den ganzen Tag auf dem warmen Sofa.";
+    let off = f.doc("off.txt", text, &[], None, Level::Off, F).await;
+    let meta = f.doc("meta.txt", text, &[], None, Level::Metadata, F).await;
+    let nosem = f.doc("nosem.txt", text, &[], None, F, Level::Off).await;
+    let ok = f.doc("ok.txt", text, &[], None, F, F).await;
+    let (status, html) = f.search("q=cat+sleeping").await;
+    assert_eq!(status, 200);
+    assert!(html.contains(&ok), "{html}");
+    for hidden in [off, meta, nosem] {
+        assert!(!html.contains(&hidden), "{hidden} leaked: {html}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn web_semantic_search_without_model_shows_hint() {
     let f = Fx::new(None);

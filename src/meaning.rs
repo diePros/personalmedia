@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::keyring::Unlocked;
 use crate::user_db::vectors::{has_candidates, passage, search as vector_search};
@@ -63,7 +63,10 @@ pub async fn search(
     passage_max: usize,
 ) -> Result<Outcome> {
     let probe = engine.clone();
-    if !tokio::task::spawn_blocking(move || probe.is_available()).await? {
+    let available = tokio::task::spawn_blocking(move || probe.is_available())
+        .await
+        .context("meaning search: model probe task")?;
+    if !available {
         return Ok(Outcome::Unavailable);
     }
 
@@ -76,12 +79,17 @@ pub async fn search(
             Ok(has_candidates(c, &f)?.then_some(f))
         })
     })
-    .await??;
+    .await
+    .context("meaning search: candidate task")?
+    .context("meaning search: candidates")?;
     let Some(filter) = scoped else {
         return Ok(Outcome::Hits(Vec::new()));
     };
 
-    let qv = match tokio::task::spawn_blocking(move || engine.embed_query(&text)).await? {
+    let qv = match tokio::task::spawn_blocking(move || engine.embed_query(&text))
+        .await
+        .context("meaning search: embedding task")?
+    {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error = %e, "semantic query embedding failed");
@@ -104,14 +112,16 @@ pub async fn search(
             Ok(docs
                 .into_iter()
                 .zip(rest)
-                .map(|(doc, (score, passage))| Hit {
+                .map(|(doc, (score, excerpt))| Hit {
                     doc,
                     score,
-                    passage,
+                    passage: excerpt,
                 })
                 .collect())
         })
     })
-    .await??;
+    .await
+    .context("meaning search: search task")?
+    .context("meaning search: vector search")?;
     Ok(Outcome::Hits(hits))
 }

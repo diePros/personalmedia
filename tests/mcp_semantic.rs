@@ -262,17 +262,98 @@ async fn semantic_search_finds_cross_language_match() {
     }
 }
 
-/// Hidden and below-full documents are the pipeline's business (see
-/// `tests/meaning.rs`); the tool itself is for full-text tokens only.
+/// End to end with the real model: the MCP adapter hands the pipeline the
+/// token's own view, so hidden and below-full documents stay out and
+/// metadata-only tokens cannot use the tool. (The rules themselves are
+/// tested in `tests/meaning.rs`.)
 #[tokio::test(flavor = "multi_thread")]
-async fn semantic_search_is_for_full_text_tokens_only() {
-    let f = Fx::new(None);
+async fn semantic_search_ignores_non_full_documents_and_tokens() {
+    let Some(m) = models_dir() else {
+        eprintln!("SKIP semantic_search_ignores_non_full_documents_and_tokens: no model");
+        return;
+    };
+    let f = Fx::new(Some(m));
+    f.doc(
+        "a.txt",
+        "Der Hund spielt im Garten mit dem Ball.",
+        &[],
+        None,
+        F,
+        F,
+    )
+    .await;
+    f.doc(
+        "b.txt",
+        "Dogs love to play fetch in the park.",
+        &[],
+        None,
+        F,
+        F,
+    )
+    .await;
+    f.doc(
+        "c.txt",
+        "The stock market closed higher on Tuesday.",
+        &[],
+        None,
+        F,
+        F,
+    )
+    .await;
+    let tok = f.token(Content::FullText, None);
     let q = json!({"query": "dog playing with a ball"});
+    let (e0, base) = f.call(&tok, q.clone()).await;
+    assert!(!e0);
+    // Perfectly matching documents that must stay invisible.
+    let hidden = [
+        f.doc(
+            "h1.txt",
+            "dog playing with a ball",
+            &[],
+            None,
+            Level::Metadata,
+            F,
+        )
+        .await,
+        f.doc(
+            "h2.txt",
+            "dog playing with a ball",
+            &[],
+            None,
+            Level::Off,
+            F,
+        )
+        .await,
+        f.doc(
+            "h3.txt",
+            "dog playing with a ball",
+            &[],
+            None,
+            F,
+            Level::Metadata,
+        )
+        .await,
+        f.doc(
+            "h4.txt",
+            "dog playing with a ball",
+            &[],
+            None,
+            F,
+            Level::Off,
+        )
+        .await,
+    ];
+    let (e1, after) = f.call(&tok, q.clone()).await;
+    assert!(!e1);
+    assert_eq!(base, after, "hidden documents changed the result");
+    for h in &hidden {
+        assert!(!after.to_string().contains(h.as_str()));
+    }
+    // A metadata-only token cannot use the tool and does not see it listed.
     let meta = f.token(Content::MetadataOnly, None);
     let (err, v) = f.call(&meta, q).await;
     assert!(err);
     assert_eq!(v, json!("token cannot use semantic search"));
-    let tok = f.token(Content::FullText, None);
     assert!(
         !f.tool_names(&meta)
             .await

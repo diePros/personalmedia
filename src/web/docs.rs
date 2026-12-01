@@ -36,8 +36,8 @@ use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
 use crate::keyring::Unlocked;
 use crate::user_db::vectors::embed_status_words;
 use crate::user_db::{
-    AccessFilter, Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides,
-    effective_level, get_access_defaults, get_document, list_documents, list_tags_visible, search,
+    Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides, effective_level,
+    get_access_defaults, get_document, list_documents, list_tags_visible, search,
     set_document_access,
 };
 
@@ -89,13 +89,7 @@ pub(super) fn now() -> i64 {
 
 /// The owner's web view: switchboard channel `Web`, capped at `Full`.
 pub fn web_filter() -> ListFilter {
-    ListFilter {
-        access: Some(AccessFilter {
-            channel: Channel::Web,
-            cap: Level::Full,
-        }),
-        ..ListFilter::default()
-    }
+    Viewer::web().filter()
 }
 
 fn web_level(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<Level> {
