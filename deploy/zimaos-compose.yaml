@@ -1,0 +1,85 @@
+# Personal Media + Watchtower for ZimaOS "Install a customized app" (docs/setup.md, section 9b).
+# Paste this whole file into: ZimaOS -> App Store -> "Install a customized app" -> Docker Compose.
+# ZimaOS has no `.env` next to the pasted file, so the settings from `.env.example` are inline here.
+# Replace the two <placeholders> below before installing. Never put tokens into this file.
+#
+# Same container settings as the repo's docker-compose.yml (host network, uid 10001, read-only
+# root, tmpfs for OCR scratch, same data folder). Tailscale is NOT part of this project: keep
+# using the separate Tailscale app (deploy/tailscale-funnel.yaml), which proxies Funnel to
+# http://127.0.0.1:8080 over the shared host network.
+services:
+  personal-media:
+    image: ghcr.io/diepros/personalmedia:1.6      # follows patch releases only; bump deliberately for 1.7 (migrations). :1.6.4 freezes, :latest follows everything
+    container_name: personal-media               # Tailscale/docs use `docker exec personal-media ...`
+    restart: unless-stopped
+    network_mode: host
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      PM_PUBLIC_URL: https://<node>.<tailnet>.ts.net   # your Funnel URL (required)
+      PM_BIND: 127.0.0.1:8080
+      PM_TRUSTED_PROXY: 127.0.0.1
+      PM_MAX_UPLOAD_MB: "100"
+      # PM_IOS_SHORTCUT_URL: https://www.icloud.com/shortcuts/<32 hex chars>
+    labels:
+      # Watchtower only touches containers carrying this label.
+      com.centurylinklabs.watchtower.enable: "true"
+    volumes:
+      # Literal path (not $AppID): must be the SAME folder the app already uses.
+      - /DATA/AppData/personal-media:/data
+    tmpfs:
+      # OCR scratch: plaintext never touches disk
+      - /data/tmp:size=512m,mode=0700,uid=10001,gid=10001
+    x-casaos:
+      envs:
+        - container: PM_PUBLIC_URL
+          description:
+            en_us: Public Funnel URL, https://<node>.<tailnet>.ts.net
+      volumes:
+        - container: /data
+          description:
+            en_us: Encrypted data (documents, databases). Back this up.
+
+  watchtower:
+    image: nickfedor/watchtower:1.24.3   # maintained fork; containrrr/watchtower is archived
+    container_name: personal-media-watchtower
+    restart: unless-stopped
+    environment:
+      WATCHTOWER_LABEL_ENABLE: "true"        # only containers labelled above (never Tailscale, never other apps)
+      WATCHTOWER_CLEANUP: "true"             # delete the old image after an update
+      WATCHTOWER_POLL_INTERVAL: "21600"      # seconds: check every 6 hours
+    volumes:
+      # Gives Watchtower full control of Docker (root-equivalent on the board); required for it to work.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # GHCR login for the private image. File must exist BEFORE install (see docs/setup.md 9b),
+      # otherwise Docker creates a directory here. Delete this line if the package is public.
+      - /DATA/.docker/config.json:/config.json:ro
+
+x-casaos:
+  architectures:
+    - amd64
+  main: personal-media
+  category: Productivity
+  author: self
+  developer: self
+  title:
+    en_us: Personal Media
+  tagline:
+    en_us: Encrypted personal documents server
+  description:
+    en_us: Personal documents and media server behind Tailscale Funnel, auto-updated by Watchtower.
+  icon: https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@gh-pages/apps/org.icewhale.tailscale/assets/icon.svg
+  # The app listens on 127.0.0.1 only, so the dashboard button points at the Funnel URL instead.
+  hostname: <node>.<tailnet>.ts.net
+  scheme: https
+  port_map: "443"
+  index: /
