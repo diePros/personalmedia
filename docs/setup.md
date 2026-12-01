@@ -380,7 +380,7 @@ Differences from `docker-compose.yml` (all deliberate):
 | | `docker-compose.yml` | `deploy/zimaos-compose.yaml` |
 |---|---|---|
 | Settings | `.env` via `env_file`/`${…}` | inline `environment:` (ZimaOS has no `.env`); edit `PM_PUBLIC_URL` before install |
-| Image | `${IMAGE_TAG:-latest}` plus a local `build:` | fixed tag in the file (`latest`), no `build:` |
+| Image | `${IMAGE_TAG:-latest}` plus a local `build:` | fixed tag in the file (`1.6`: patch releases only), no `build:` |
 | Data | `${DATA_DIR:-/DATA/AppData/personal-media}` | literal `/DATA/AppData/personal-media` (same folder; no `$AppID`) |
 | Extra | none | `watchtower.enable` label, `x-casaos` block, Watchtower service |
 
@@ -389,7 +389,7 @@ Everything else (container name, user, read-only root, `cap_drop`, `no-new-privi
 ### One-time preparation (private image)
 
 1. Create the classic token with only `read:packages` (section 9). On the board, log in into a folder you control, so the file Watchtower will read exists: `DOCKER_CONFIG=/DATA/.docker docker login ghcr.io -u <github-user>` (token pasted at the prompt; never write it into a compose file). Check that `/DATA/.docker/config.json` has an `auths."ghcr.io"` entry with an `auth` value. If it only lists `credsStore`/`credHelpers`, Watchtower cannot use it: write the file by hand as described in Watchtower's "Private Registries" docs.
-2. Pull the image once as the same user, so ZimaOS finds it locally and does not need credentials during install: `DOCKER_CONFIG=/DATA/.docker docker pull ghcr.io/diepros/personalmedia:latest`. (Whether the ZimaOS installer pulls with its own credentials is unverified; if the install fails with "unauthorized", this step is the workaround.)
+2. Pull the image once as the same user, so ZimaOS finds it locally and does not need credentials during install: `DOCKER_CONFIG=/DATA/.docker docker pull ghcr.io/diepros/personalmedia:1.6`. (Whether the ZimaOS installer pulls with its own credentials is unverified; if the install fails with "unauthorized", this step is the workaround.)
 3. If you make the GitHub package public instead (package settings → visibility), steps 1 and 2 and the `/config.json` volume line are unnecessary: delete that line.
 
 ### Migration from the current setup (same data, nothing copied)
@@ -418,7 +418,7 @@ The data is the host folder `/DATA/AppData/personal-media` (default `DATA_DIR`).
 
 - `WATCHTOWER_LABEL_ENABLE=true`: only containers with `com.centurylinklabs.watchtower.enable=true` are updated. That is only `personal-media`; Tailscale and every other app on the board are left alone.
 - `WATCHTOWER_POLL_INTERVAL=21600` (6 hours) and `WATCHTOWER_CLEANUP=true` (old images are deleted after an update).
-- It compares the digest of the tag in the compose file (`latest`) and recreates the container with the same settings (data folder, read-only root, tmpfs, limits).
+- It compares the digest of the tag in the compose file (`1.6`, so only patch releases such as 1.6.5 arrive on their own; moving to 1.7 means editing the tag after a backup) and recreates the container with the same settings (data folder, read-only root, tmpfs, limits).
 - The image is `nickfedor/watchtower`: `containrrr/watchtower` is archived and breaks against newer Docker daemons.
 
 ### Trade-offs and bad releases

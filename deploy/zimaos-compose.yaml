@@ -9,7 +9,7 @@
 # http://127.0.0.1:8080 over the shared host network.
 services:
   personal-media:
-    image: ghcr.io/diepros/personalmedia:latest   # or pin: :1.6 (follows patch releases) / :1.6.4 (frozen)
+    image: ghcr.io/diepros/personalmedia:1.6      # follows patch releases only; bump deliberately for 1.7 (migrations). :1.6.4 freezes, :latest follows everything
     container_name: personal-media               # Tailscale/docs use `docker exec personal-media ...`
     restart: unless-stopped
     network_mode: host
