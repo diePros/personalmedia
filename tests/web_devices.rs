@@ -881,7 +881,9 @@ async fn disabling_a_user_revokes_devices_for_good() {
 
 fn break_system_token_deletes(app: &TestApp) {
     let conn = rusqlite::Connection::open(
-        app.dir.path().join(personal_media::system_db::SYSTEM_DB_FILE),
+        app.dir
+            .path()
+            .join(personal_media::system_db::SYSTEM_DB_FILE),
     )
     .unwrap();
     conn.execute_batch(
