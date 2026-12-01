@@ -40,7 +40,8 @@ use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
 use crate::keyring::Unlocked;
 use crate::tokens::{AuthFail, Principal, authenticate, parse_bearer};
 use crate::user_db::{
-    DateSource, Document, Level, get_document_text, list_documents, list_tags_visible, search,
+    DateSource, Document, Level, ListFilter, Seen, get_document_text, list_documents,
+    list_tags_visible, search,
 };
 use crate::web::AppState;
 use crate::web::ratelimit::{client_ip, mcp_ip_key, too_many_requests};
@@ -563,44 +564,26 @@ fn clean(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
-/// Drop tag names outside the token's allow-list from `docs` (no-op for an
-/// unrestricted token).
-fn restrict_tags(p: &Principal, c: &Connection, docs: &mut [Document]) -> anyhow::Result<()> {
-    if let Some(allowed) = p.allowed_tag_names(c)? {
-        for d in docs {
-            d.tags.retain(|t| allowed.contains(t));
-        }
-    }
-    Ok(())
-}
-
-/// A restricted token filtering on a tag outside its allow-list sees nothing,
-/// exactly as if the tag did not exist.
-fn tags_filter_allowed(p: &Principal, c: &Connection, tags: &[String]) -> anyhow::Result<bool> {
-    Ok(match p.allowed_tag_names(c)? {
-        Some(allowed) => tags.iter().all(|t| allowed.contains(t)),
-        None => true,
-    })
-}
-
 async fn search_documents(p: &Principal, a: SearchArgs) -> Result<Value, String> {
     if a.query.trim().is_empty() {
         return Err("query must not be empty".into());
     }
-    let mut f = p.filter();
-    f.tags_all = a.tags;
-    f.date_from = clean(a.date_from);
-    f.date_to = clean(a.date_to);
-    f.limit = a.limit.unwrap_or(20).clamp(1, 50);
+    let f = ListFilter {
+        tags_all: a.tags,
+        date_from: clean(a.date_from),
+        date_to: clean(a.date_to),
+        limit: a.limit.unwrap_or(20).clamp(1, 50),
+        ..ListFilter::default()
+    };
     let query = a.query;
-    let p2 = p.clone();
+    let viewer = p.viewer();
     let hits = blocking(&p.unlocked, move |c| {
-        if !tags_filter_allowed(&p2, c, &f.tags_all)? {
+        let Some(f) = viewer.scoped(c, f)? else {
             return Ok(vec![]);
-        }
+        };
         let mut hits = search(c, &query, &f)?;
         let mut docs: Vec<Document> = hits.iter().map(|h| h.doc.clone()).collect();
-        restrict_tags(&p2, c, &mut docs)?;
+        viewer.redact_tags(c, &mut docs)?;
         for (h, d) in hits.iter_mut().zip(docs) {
             h.doc = d;
         }
@@ -665,23 +648,30 @@ async fn semantic_search(
         Ok(false) => return Err(ToolError::Tool(NO_INDEX.into())),
         Err(e) => return Err(ToolError::Tool(internal(e))),
     }
-    let mut f = p.filter();
-    f.tags_all = a.tags;
-    f.date_from = clean(a.date_from);
-    f.date_to = clean(a.date_to);
+    let f = ListFilter {
+        tags_all: a.tags,
+        date_from: clean(a.date_from),
+        date_to: clean(a.date_to),
+        ..ListFilter::default()
+    };
     let limit = a.limit.unwrap_or(8).clamp(1, 20) as usize;
     // Nothing visible (or a filter on a foreign tag): answer without loading
     // the model. This reveals nothing the caller cannot see anyway.
-    let (p1, f1) = (p.clone(), f.clone());
-    let any = blocking(&p.unlocked, move |c| {
-        Ok(tags_filter_allowed(&p1, c, &f1.tags_all)?
-            && crate::user_db::vectors::has_candidates(c, &f1)?)
-    })
-    .await
-    .map_err(ToolError::Tool)?;
-    if !any {
+    let viewer = p.viewer();
+    let scoped = {
+        let viewer = viewer.clone();
+        blocking(&p.unlocked, move |c| {
+            let Some(f) = viewer.scoped(c, f)? else {
+                return Ok(None);
+            };
+            Ok(crate::user_db::vectors::has_candidates(c, &f)?.then_some(f))
+        })
+        .await
+        .map_err(ToolError::Tool)?
+    };
+    let Some(f) = scoped else {
         return Ok(Value::Array(vec![]));
-    }
+    };
     let query = a.query;
     let qv = match tokio::task::spawn_blocking(move || engine.embed_query(&query)).await {
         Ok(Ok(v)) => v,
@@ -691,17 +681,13 @@ async fn semantic_search(
         }
         Err(e) => return Err(ToolError::Tool(internal(e))),
     };
-    let p2 = p.clone();
     let hits = blocking(&p.unlocked, move |c| {
-        if !tags_filter_allowed(&p2, c, &f.tags_all)? {
-            return Ok(vec![]);
-        }
         let hits = crate::user_db::vectors::search(c, &qv, &f, limit)?;
         let mut out = Vec::with_capacity(hits.len());
         for (doc, score, chunk) in hits {
             let text = get_document_text(c, &doc.id)?.unwrap_or_default();
             let mut docs = [doc];
-            restrict_tags(&p2, c, &mut docs)?;
+            viewer.redact_tags(c, &mut docs)?;
             let [doc] = docs;
             out.push((
                 doc,
@@ -729,26 +715,22 @@ async fn semantic_search(
 }
 
 async fn list_docs(p: &Principal, a: ListArgs) -> Result<Value, String> {
-    let mut f = p.filter();
-    f.tags_all = a.tags;
-    f.date_from = clean(a.date_from);
-    f.date_to = clean(a.date_to);
-    f.needs_transcription = a.needs_transcription.unwrap_or(false);
-    f.limit = a.limit.unwrap_or(50).clamp(1, 100);
-    f.offset = a.offset.unwrap_or(0);
-    let p2 = p.clone();
+    let f = ListFilter {
+        tags_all: a.tags,
+        date_from: clean(a.date_from),
+        date_to: clean(a.date_to),
+        needs_transcription: a.needs_transcription.unwrap_or(false),
+        limit: a.limit.unwrap_or(50).clamp(1, 100),
+        offset: a.offset.unwrap_or(0),
+        ..ListFilter::default()
+    };
+    let viewer = p.viewer();
     let docs = blocking(&p.unlocked, move |c| {
-        // `needs_transcription` implicitly filters on the `handwritten` tag, so
-        // that tag must be allowed too (else it would leak tag membership).
-        let mut wanted = f.tags_all.clone();
-        if f.needs_transcription {
-            wanted.push("handwritten".into());
-        }
-        if !tags_filter_allowed(&p2, c, &wanted)? {
+        let Some(f) = viewer.scoped(c, f)? else {
             return Ok(vec![]);
-        }
+        };
         let mut docs = list_documents(c, &f)?;
-        restrict_tags(&p2, c, &mut docs)?;
+        viewer.redact_tags(c, &mut docs)?;
         Ok(docs)
     })
     .await?;
@@ -767,12 +749,12 @@ fn visible_doc(
 }
 
 async fn get_doc(p: &Principal, a: IdArgs) -> Result<Value, String> {
-    let p2 = p.clone();
+    let viewer = p.viewer();
     let found = blocking(&p.unlocked, move |c| {
-        let Some((mut doc, level)) = visible_doc(c, &p2, &a.id)? else {
+        let Some(Seen { mut doc, level }) = viewer.document(c, &a.id)? else {
             return Ok(None);
         };
-        restrict_tags(&p2, c, std::slice::from_mut(&mut doc))?;
+        viewer.redact_tags(c, std::slice::from_mut(&mut doc))?;
         let text = if level == Level::Full {
             get_document_text(c, &doc.id)?
         } else {
@@ -831,8 +813,8 @@ async fn upload_document(
     if bytes.len() as u64 > max {
         return Err("upload too large".to_owned().into());
     }
-    let (p2, tags) = (p.clone(), a.tags);
-    let tags = blocking(&p.unlocked, move |c| p2.tags_for_upload(c, tags))
+    let (viewer, tags) = (p.viewer(), a.tags);
+    let tags = blocking(&p.unlocked, move |c| viewer.tags_for_upload(c, tags))
         .await
         .map_err(|_| "token has no usable tag".to_owned())?;
     let meta = UploadMeta {

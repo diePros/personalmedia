@@ -8,6 +8,9 @@ use rusqlite::Connection;
 use super::access::{AccessFilter, Channel, Level, effective_level};
 use super::documents::{Document, ListFilter, get_document_visible, list_tags};
 
+/// The tag a transcription filter implies.
+const HANDWRITTEN: &str = "handwritten";
+
 /// A document as a viewer sees it.
 pub struct Seen {
     pub doc: Document,
@@ -99,5 +102,52 @@ impl Viewer {
                 .filter_map(|id| all.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()))
                 .collect(),
         ))
+    }
+
+    /// `f` with this viewer's switchboard channel, cap and allow-list applied,
+    /// or `None` when nothing can match: a viewer with an allow-list that
+    /// filters on a tag outside it sees nothing, exactly as if the tag did not
+    /// exist. A transcription filter implicitly filters on `handwritten`, so
+    /// that tag must be allowed too (else it would leak tag membership).
+    pub fn scoped(&self, c: &Connection, mut f: ListFilter) -> Result<Option<ListFilter>> {
+        if let Some(allowed) = self.allowed_tag_names(c)? {
+            let implied = f.needs_transcription.then_some(HANDWRITTEN);
+            let wanted = f.tags_all.iter().map(String::as_str).chain(implied);
+            if !wanted.into_iter().all(|t| allowed.iter().any(|a| a == t)) {
+                return Ok(None);
+            }
+        }
+        let base = self.filter();
+        f.access = base.access;
+        f.tag_allow = base.tag_allow;
+        Ok(Some(f))
+    }
+
+    /// Drops tag names outside the allow-list from `docs` (no-op without one).
+    pub fn redact_tags(&self, c: &Connection, docs: &mut [Document]) -> Result<()> {
+        if let Some(allowed) = self.allowed_tag_names(c)? {
+            for d in docs {
+                d.tags.retain(|t| allowed.contains(t));
+            }
+        }
+        Ok(())
+    }
+
+    /// For an upload by a viewer with an allow-list: `tags` with the first
+    /// allowed tag added when none of them is allowed. Fails when no allowed
+    /// tag exists.
+    pub fn tags_for_upload(&self, c: &Connection, mut tags: Vec<String>) -> Result<Vec<String>> {
+        let Some(allowed) = self.allowed_tag_names(c)? else {
+            return Ok(tags);
+        };
+        if tags.iter().any(|t| allowed.iter().any(|a| a == t.trim())) {
+            return Ok(tags);
+        }
+        let first = allowed
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("token has no usable tag"))?;
+        tags.push(first);
+        Ok(tags)
     }
 }

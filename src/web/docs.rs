@@ -423,7 +423,7 @@ async fn handle_upload_inner(
             let tags = match principal {
                 Some(p) => {
                     let (p, given) = (p.clone(), std::mem::take(&mut tags));
-                    match db(&unlocked, move |c| p.tags_for_upload(c, given)).await {
+                    match db(&unlocked, move |c| p.viewer().tags_for_upload(c, given)).await {
                         Ok(Ok(t)) => t,
                         Ok(Err(_)) => {
                             return json_error(StatusCode::FORBIDDEN, "token has no usable tag");

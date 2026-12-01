@@ -1174,3 +1174,125 @@ fn mcp_ignores_the_stored_default() {
             .is_some()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Viewer: tag-scope rules
+// ---------------------------------------------------------------------------
+
+/// A viewer limited to the tag `work` (documents also carry other tags).
+fn work_viewer(conn: &Connection) -> Viewer {
+    let allow = tag_ids(conn, &["work".to_owned()]).unwrap();
+    Viewer::mcp(Level::Full, Some(allow))
+}
+
+#[test]
+fn scoped_filter_on_a_foreign_tag_sees_nothing() {
+    let (_d, conn) = db();
+    add(&conn, "a", "a", &["work", "private"], "x");
+    let v = work_viewer(&conn);
+    let ask = |tags: &[&str]| {
+        v.scoped(
+            &conn,
+            ListFilter {
+                tags_all: tags.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    assert!(ask(&["work"]).is_some());
+    assert!(ask(&[]).is_some());
+    assert!(ask(&["private"]).is_none(), "outside the allow-list");
+    assert!(ask(&["work", "private"]).is_none());
+}
+
+#[test]
+fn scoped_transcription_filter_implies_the_handwritten_tag() {
+    let (_d, conn) = db();
+    add(&conn, "a", "a", &["work", "handwritten"], "x");
+    let only_work = work_viewer(&conn);
+    let ask = |v: &Viewer| {
+        v.scoped(
+            &conn,
+            ListFilter {
+                needs_transcription: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    assert!(
+        ask(&only_work).is_none(),
+        "handwritten is not allowed, so asking for it would leak tag membership"
+    );
+    let allow = tag_ids(&conn, &["work".to_owned(), "handwritten".to_owned()]).unwrap();
+    assert!(ask(&Viewer::mcp(Level::Full, Some(allow))).is_some());
+    assert!(ask(&Viewer::web()).is_some());
+}
+
+#[test]
+fn scoped_applies_the_viewers_channel_cap_and_allow_list() {
+    let (_d, conn) = db();
+    add(&conn, "w", "w", &["work"], "x");
+    add(&conn, "p", "p", &["private"], "x");
+    let v = work_viewer(&conn);
+    let f = v
+        .scoped(
+            &conn,
+            ListFilter {
+                limit: 7,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.limit, 7, "the caller's own fields stay");
+    let seen: Vec<_> = list_documents(&conn, &f)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(seen, ["w"]);
+}
+
+#[test]
+fn redact_tags_hides_names_outside_the_allow_list() {
+    let (_d, conn) = db();
+    add(&conn, "a", "a", &["work", "hiv-therapy"], "x");
+    let mut docs = vec![get_document(&conn, "a").unwrap().unwrap()];
+    work_viewer(&conn).redact_tags(&conn, &mut docs).unwrap();
+    assert_eq!(docs[0].tags, ["work"]);
+    let mut docs = vec![get_document(&conn, "a").unwrap().unwrap()];
+    Viewer::web().redact_tags(&conn, &mut docs).unwrap();
+    assert_eq!(
+        docs[0].tags,
+        ["hiv-therapy", "work"],
+        "no allow-list, no change"
+    );
+}
+
+#[test]
+fn tags_for_upload_keeps_an_allowed_tag_or_adds_the_first() {
+    let (_d, conn) = db();
+    let allow = tag_ids(&conn, &["work".to_owned(), "extra".to_owned()]).unwrap();
+    let v = Viewer::mcp(Level::Full, Some(allow));
+    assert_eq!(
+        v.tags_for_upload(&conn, vec!["extra".into()]).unwrap(),
+        ["extra"]
+    );
+    assert_eq!(
+        v.tags_for_upload(&conn, vec!["other".into()]).unwrap(),
+        ["other", "work"]
+    );
+    assert_eq!(v.tags_for_upload(&conn, vec![]).unwrap(), ["work"]);
+    // No allowed tag exists: nothing to add.
+    let none = Viewer::mcp(Level::Full, Some(vec![]));
+    assert!(none.tags_for_upload(&conn, vec!["x".into()]).is_err());
+    // Unrestricted: untouched.
+    assert_eq!(
+        Viewer::web()
+            .tags_for_upload(&conn, vec!["x".into()])
+            .unwrap(),
+        ["x"]
+    );
+}
