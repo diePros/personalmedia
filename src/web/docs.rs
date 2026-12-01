@@ -422,8 +422,8 @@ async fn handle_upload_inner(
             }
             let tags = match principal {
                 Some(p) => {
-                    let (p, given) = (p.clone(), std::mem::take(&mut tags));
-                    match db(&unlocked, move |c| p.viewer().tags_for_upload(c, given)).await {
+                    let (viewer, given) = (p.viewer(), std::mem::take(&mut tags));
+                    match db(&unlocked, move |c| viewer.tags_for_upload(c, given)).await {
                         Ok(Ok(t)) => t,
                         Ok(Err(_)) => {
                             return json_error(StatusCode::FORBIDDEN, "token has no usable tag");
@@ -441,7 +441,7 @@ async fn handle_upload_inner(
                 document_date: date.take(),
                 date_source: None,
             };
-            let filter = principal.map_or_else(web_filter, |p| p.filter());
+            let filter = principal.map_or_else(web_filter, |p| p.viewer().filter());
             // A body error while the file streams in means the client went away.
             let client_gone = Arc::new(AtomicBool::new(false));
             let flag = client_gone.clone();

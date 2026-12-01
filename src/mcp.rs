@@ -40,7 +40,7 @@ use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
 use crate::keyring::Unlocked;
 use crate::tokens::{AuthFail, Principal, authenticate, parse_bearer};
 use crate::user_db::{
-    DateSource, Document, Level, ListFilter, Seen, get_document_text, list_documents,
+    DateSource, Document, Level, ListFilter, Seen, Viewer, get_document_text, list_documents,
     list_tags_visible, search,
 };
 use crate::web::AppState;
@@ -683,19 +683,22 @@ async fn semantic_search(
     };
     let hits = blocking(&p.unlocked, move |c| {
         let hits = crate::user_db::vectors::search(c, &qv, &f, limit)?;
-        let mut out = Vec::with_capacity(hits.len());
+        let mut docs = Vec::with_capacity(hits.len());
+        let mut rest = Vec::with_capacity(hits.len());
         for (doc, score, chunk) in hits {
             let text = get_document_text(c, &doc.id)?.unwrap_or_default();
-            let mut docs = [doc];
-            viewer.redact_tags(c, &mut docs)?;
-            let [doc] = docs;
-            out.push((
-                doc,
+            rest.push((
                 score,
                 crate::user_db::vectors::passage(&text, chunk.start, chunk.end, PASSAGE_MAX_CHARS),
             ));
+            docs.push(doc);
         }
-        Ok(out)
+        viewer.redact_tags(c, &mut docs)?;
+        Ok(docs
+            .into_iter()
+            .zip(rest)
+            .map(|(doc, (score, passage))| (doc, score, passage))
+            .collect::<Vec<_>>())
     })
     .await
     .map_err(ToolError::Tool)?;
@@ -739,15 +742,6 @@ async fn list_docs(p: &Principal, a: ListArgs) -> Result<Value, String> {
     ))
 }
 
-/// The document and its effective level, if this token may see it at all.
-fn visible_doc(
-    c: &Connection,
-    p: &Principal,
-    id: &str,
-) -> anyhow::Result<Option<(Document, Level)>> {
-    Ok(p.viewer().document(c, id)?.map(|s| (s.doc, s.level)))
-}
-
 async fn get_doc(p: &Principal, a: IdArgs) -> Result<Value, String> {
     let viewer = p.viewer();
     let found = blocking(&p.unlocked, move |c| {
@@ -781,7 +775,7 @@ async fn get_doc(p: &Principal, a: IdArgs) -> Result<Value, String> {
 }
 
 async fn list_tag_names(p: &Principal) -> Result<Value, String> {
-    let f = p.filter();
+    let f = p.viewer().filter();
     let tags = blocking(&p.unlocked, move |c| list_tags_visible(c, &f)).await?;
     Ok(Value::Array(
         tags.into_iter().map(|(_, n)| Value::String(n)).collect(),
@@ -825,7 +819,7 @@ async fn upload_document(
         document_date: clean(a.date),
         date_source: Some(DateSource::Ai),
     };
-    let filter = p.filter();
+    let filter = p.viewer().filter();
     let size = bytes.len() as u64;
     let body = stream::once(std::future::ready(Ok::<_, anyhow::Error>(Bytes::from(
         bytes,
@@ -965,23 +959,23 @@ struct NotesArgs {
 /// connection, so a caller can write under the same lock.
 fn full_doc_on(
     c: &Connection,
-    p: &Principal,
+    viewer: &Viewer,
     id: &str,
     denied: &'static str,
 ) -> anyhow::Result<Result<Document, String>> {
-    if p.cap() != Level::Full {
+    if viewer.cap() != Level::Full {
         return Ok(Err(denied.into()));
     }
-    Ok(match visible_doc(c, p, id)? {
+    Ok(match viewer.document(c, id)? {
         None => Err(NOT_FOUND.into()),
-        Some((_, level)) if level != Level::Full => Err(denied.into()),
-        Some((doc, _)) => Ok(doc),
+        Some(Seen { level, .. }) if level != Level::Full => Err(denied.into()),
+        Some(Seen { doc, .. }) => Ok(doc),
     })
 }
 
 async fn full_doc(p: &Principal, id: &str, denied: &'static str) -> Result<Document, String> {
-    let (p2, id) = (p.clone(), id.to_owned());
-    blocking(&p.unlocked, move |c| full_doc_on(c, &p2, &id, denied)).await?
+    let (viewer, id) = (p.viewer(), id.to_owned());
+    blocking(&p.unlocked, move |c| full_doc_on(c, &viewer, &id, denied)).await?
 }
 
 fn image_mime(mime: &str) -> Option<&'static str> {
@@ -1096,10 +1090,10 @@ async fn set_transcription(
             "text too long (at most {TRANSCRIPTION_MAX_CHARS} characters)"
         )));
     }
-    let (p2, id, text) = (p.clone(), a.id.clone(), a.text);
+    let (viewer, id, text) = (p.viewer(), a.id.clone(), a.text);
     // The visibility check and the write happen on one connection lock.
     let (doc_id, chars) = blocking(&p.unlocked, move |c| {
-        let doc = match full_doc_on(c, &p2, &id, DENIED)? {
+        let doc = match full_doc_on(c, &viewer, &id, DENIED)? {
             Ok(doc) => doc,
             Err(msg) => return Ok(Err(msg)),
         };

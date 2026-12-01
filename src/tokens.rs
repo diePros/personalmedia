@@ -17,8 +17,8 @@ use crate::crypto::{INFO_TOKEN, Key32, aad, fill_random, secret_kek, unwrap_key,
 use crate::keyring::Unlocked;
 use crate::system_db::{OauthTokenRow, SystemDb};
 use crate::user_db::{
-    Access, Content, GrantInfo, Level, ListFilter, TokenMeta, TokenScope, Viewer,
-    delete_token_meta, get_token_meta, insert_token_meta, touch_token,
+    Access, Content, GrantInfo, Level, TokenMeta, TokenScope, Viewer, delete_token_meta,
+    get_token_meta, insert_token_meta, touch_token,
 };
 use crate::web::AppState;
 
@@ -113,11 +113,6 @@ impl Principal {
     /// capped by the token, limited to the token's tags.
     pub fn viewer(&self) -> Viewer {
         Viewer::mcp(self.cap(), self.scope.tags.clone())
-    }
-
-    /// The filter every read of this token starts from.
-    pub fn filter(&self) -> ListFilter {
-        self.viewer().filter()
     }
 }
 

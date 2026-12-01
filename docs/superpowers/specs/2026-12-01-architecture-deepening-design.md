@@ -8,7 +8,7 @@ Output of the 2026-12-01 architecture review. Vocabulary: module, interface, dep
 |---|-----------|--------|
 | 3 | Device revocation lifecycle | implemented on `refactor/device-revocation` |
 | 2 | Document visibility and mutation (Viewer) | implemented on `refactor/document-access` |
-| 6 | Tag-scope policy into the Viewer / Principal | not designed (small after 2) |
+| 6 | Tag-scope policy into the Viewer / Principal | implemented on `refactor/tag-scope` |
 | 1 | One semantic-search pipeline for MCP and web | not designed (after 2) |
 | 5 | Pull search/list orchestration out of `web/docs.rs` | not designed (after 1) |
 | 4 | Date detection lifecycle (backfill) | not designed, independent, any time |
@@ -108,3 +108,13 @@ Effective Level = `min(override or default, cap)`. A document with Level `Off`, 
 
 - `Viewer::document` costs about three queries plus a settings JSON parse; the level could come from the same SQL statement.
 - `Principal::viewer()` clones the tag ids on every call and `allowed_tag_names` rescans the tag table: candidate 6.
+
+## Candidate 6: tag-scope rules (as built)
+
+Decisions: the three remaining tag rules are `Viewer` methods that take the open connection; no resolved-scope type (the allowed names are resolved per call from the small tag table); one operation builds a filter or answers "nothing visible"; redaction stays a plain method until candidate 1.
+
+- `Viewer::scoped(conn, filter)`: overlays the viewer's channel, cap and allow-list on the caller's filter; `None` when the filter names a tag outside the allow-list, including the `handwritten` tag a transcription filter implies.
+- `Viewer::redact_tags(conn, docs)`: drops tag names outside the allow-list; callers redact a whole batch once.
+- `Viewer::tags_for_upload(conn, tags)`: keeps an allowed tag or adds the first one; fails when none exists.
+- Gone: `mcp.rs` `restrict_tags` and `tags_filter_allowed`, `Principal::allowed_tag_names`, `tags_for_upload` and `filter`, and the `visible_doc` pass-through.
+- Known, accepted: `scoped` compares filter tags exactly while upload and edit compare trimmed tags (it fails closed); each method rescans the tag table once.
