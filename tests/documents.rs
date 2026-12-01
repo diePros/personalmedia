@@ -727,3 +727,32 @@ async fn delete_and_retry_of_a_hidden_document_are_not_found() {
     assert!(blob_path(e.dir.path(), &e.u.user_id, &id).is_file());
     assert!(e.u.with_db(|c| get_document(c, &id)).unwrap().is_some());
 }
+
+/// The owner can act on a document the system just stored even when the web
+/// default hides every document (a scan's notes, for example).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_unrestricted_viewer_edits_a_document_the_web_cannot_see() {
+    use personal_media::user_db::{Channel, Level, set_document_access};
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    e.u.with_db(|c| set_document_access(c, &id, Channel::Web, Some(Level::Off)))
+        .unwrap();
+    let notes = |v: &Viewer| {
+        e.u.with_db(|c| {
+            edit_document(
+                c,
+                v,
+                &id,
+                &Edit {
+                    notes: Some("scanned at home"),
+                    ..user_edit()
+                },
+                NOW,
+            )
+        })
+    };
+    assert!(matches!(notes(&Viewer::web()), Err(DocError::NotFound)));
+    notes(&Viewer::unrestricted()).unwrap();
+    let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
+    assert_eq!(doc.notes, "scanned at home");
+}

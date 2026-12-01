@@ -904,8 +904,8 @@ async fn update_document(p: &Principal, a: UpdateArgs) -> Result<Value, ToolErro
                 title: a.title.as_deref(),
                 date,
                 tags: a.tags.as_deref(),
-                notes: None,
                 date_source: DateSource::Ai,
+                ..Default::default()
             },
             now(),
         ))
@@ -1155,11 +1155,9 @@ async fn set_notes(p: &Principal, a: NotesArgs) -> Result<Value, ToolError> {
             &viewer,
             &id,
             &crate::documents::Edit {
-                title: None,
-                date: None,
-                tags: None,
                 notes: Some(&notes),
                 date_source: DateSource::Ai,
+                ..Default::default()
             },
             now(),
         ))

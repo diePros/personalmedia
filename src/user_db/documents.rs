@@ -594,42 +594,8 @@ pub fn hidden_from(conn: &Connection, channel: Channel) -> Result<Vec<Document>>
     Ok(docs)
 }
 
-pub fn update_document_meta(
-    conn: &Connection,
-    id: &str,
-    title: Option<&str>,
-    document_date: Option<Option<&str>>,
-    tags: Option<&[String]>,
-    now: i64,
-) -> Result<()> {
-    update_document_meta_notes(conn, id, title, document_date, tags, None, now)
-}
-
-/// [`update_document_meta`] plus the notes, all in one transaction. A date
-/// change (including clearing) is recorded as the user's.
-pub fn update_document_meta_notes(
-    conn: &Connection,
-    id: &str,
-    title: Option<&str>,
-    document_date: Option<Option<&str>>,
-    tags: Option<&[String]>,
-    notes: Option<&str>,
-    now: i64,
-) -> Result<()> {
-    update_document_meta_sourced(
-        conn,
-        id,
-        title,
-        document_date,
-        tags,
-        notes,
-        DateSource::User,
-        now,
-    )
-}
-
-/// [`update_document_meta_notes`] where a date change is recorded with
-/// `source`, but only when the date actually differs from the stored one: an
+/// Updates the metadata and the notes in one transaction. A date change is
+/// recorded with `source`, but only when the date actually differs from the stored one: an
 /// edit that leaves the date alone (a rename, or the form posting the same or
 /// an empty date) keeps its source, so it neither blocks detection nor turns a
 /// detected date into the user's. A real clear records `source` with a NULL

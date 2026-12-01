@@ -309,14 +309,11 @@ async fn scan_upload(
                     u.with_db(|c| {
                         crate::documents::edit_document(
                             c,
-                            &crate::user_db::Viewer::web(),
+                            &crate::user_db::Viewer::unrestricted(),
                             &id,
                             &crate::documents::Edit {
-                                title: None,
-                                date: None,
-                                tags: None,
                                 notes: Some(&notes),
-                                date_source: crate::user_db::DateSource::User,
+                                ..Default::default()
                             },
                             ts,
                         )

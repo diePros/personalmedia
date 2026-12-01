@@ -20,6 +20,8 @@ pub struct Seen {
 pub struct Viewer {
     channel: Channel,
     cap: Level,
+    /// Sees every document at `Full`, whatever the switchboard says.
+    unrestricted: bool,
     /// Tag ids; the document must carry any of them. `None` = no restriction.
     tag_allow: Option<Vec<i64>>,
 }
@@ -30,7 +32,18 @@ impl Viewer {
         Viewer {
             channel: Channel::Web,
             cap: Level::Full,
+            unrestricted: false,
             tag_allow: None,
+        }
+    }
+
+    /// The owner acting on a document the system itself just stored (a scan's
+    /// notes, say): no switchboard rule applies, so hiding the document from
+    /// the web by default does not make it unreachable for its own creation.
+    pub fn unrestricted() -> Viewer {
+        Viewer {
+            unrestricted: true,
+            ..Viewer::web()
         }
     }
 
@@ -40,6 +53,7 @@ impl Viewer {
         Viewer {
             channel: Channel::Mcp,
             cap,
+            unrestricted: false,
             tag_allow,
         }
     }
@@ -51,7 +65,7 @@ impl Viewer {
     /// The filter every list and search of this viewer starts from.
     pub fn filter(&self) -> ListFilter {
         ListFilter {
-            access: Some(AccessFilter {
+            access: (!self.unrestricted).then_some(AccessFilter {
                 channel: self.channel,
                 cap: self.cap,
             }),
@@ -66,7 +80,11 @@ impl Viewer {
         let Some(doc) = get_document_visible(c, id, &self.filter())? else {
             return Ok(None);
         };
-        let level = effective_level(c, id, self.channel, self.cap)?;
+        let level = if self.unrestricted {
+            Level::Full
+        } else {
+            effective_level(c, id, self.channel, self.cap)?
+        };
         Ok(Some(Seen { doc, level }))
     }
 

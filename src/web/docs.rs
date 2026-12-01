@@ -1383,7 +1383,7 @@ async fn edit(
                     date: Some((!date.is_empty()).then_some(date.as_str())),
                     tags: Some(&tags),
                     notes: Some(&notes),
-                    date_source: crate::user_db::DateSource::User,
+                    ..Default::default()
                 },
                 now(),
             )

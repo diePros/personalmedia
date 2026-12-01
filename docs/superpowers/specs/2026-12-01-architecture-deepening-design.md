@@ -7,7 +7,7 @@ Output of the 2026-12-01 architecture review. Vocabulary: module, interface, dep
 | # | Candidate | Status |
 |---|-----------|--------|
 | 3 | Device revocation lifecycle | implemented on `refactor/device-revocation` |
-| 2 | Document visibility and mutation (Viewer) | designed |
+| 2 | Document visibility and mutation (Viewer) | implemented on `refactor/document-access` |
 | 6 | Tag-scope policy into the Viewer / Principal | not designed (small after 2) |
 | 1 | One semantic-search pipeline for MCP and web | not designed (after 2) |
 | 5 | Pull search/list orchestration out of `web/docs.rs` | not designed (after 1) |
@@ -82,7 +82,7 @@ Effective Level = `min(override or default, cap)`. A document with Level `Off`, 
 | Web retry extraction | any visible, text status `Failed` (else 409) | 404 | n/a | handler `visible` (needs the status), then `Documents::retry_extraction` re-checks |
 | Web delete | any visible, confirm box (else 400) | 404 before the 400 | n/a | handler `visible` keeps that order, then `Documents::delete` re-checks |
 | Web access form | exempt: the owner can always change access, including un-hiding | 404 only if missing | n/a | none by design |
-| Web scan notes | the document just stored | n/a | n/a | `edit_document` with the web Viewer |
+| Web scan notes | the document just stored | n/a | n/a | `edit_document` with `Viewer::unrestricted()`, so a web default of Off cannot drop the notes |
 | MCP get_document | any visible | not found | text only at Full | `visible_doc` -> `Viewer::document` |
 | MCP update_document | any visible | not found | n/a | `edit_document`, one lock, date source `Ai` |
 | MCP set_notes | any visible (also at Metadata) | not found | n/a | `edit_document`, one lock |
@@ -98,7 +98,13 @@ Effective Level = `min(override or default, cap)`. A document with Level `Off`, 
 
 ### Deliberately unchanged
 
+- Delete and retry check visibility twice (the handler for its 404-before-400 order and the status check, then the `Documents` method at the write): two cheap lookups, accepted.
 - Delete order: blob first, then the row (a failed row delete after the blob is gone is pre-existing).
 - The check and the delete are not atomic (file system in between); the only race is the owner changing access while deleting their own document.
 - Embedding after a write stays with the callers (candidate 1).
 - Web access-form exemption stays outside the visibility rule.
+
+### Follow-ups noticed in review, not done
+
+- `Viewer::document` costs about three queries plus a settings JSON parse; the level could come from the same SQL statement.
+- `Principal::viewer()` clones the tag ids on every call and `allowed_tag_names` rescans the tag table: candidate 6.

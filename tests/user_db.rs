@@ -48,6 +48,18 @@ fn mcp(cap: Level) -> ListFilter {
     }
 }
 
+/// A user's edit of the metadata, as the web does it.
+fn update_document_meta(
+    conn: &Connection,
+    id: &str,
+    title: Option<&str>,
+    date: Option<Option<&str>>,
+    tags: Option<&[String]>,
+    now: i64,
+) -> anyhow::Result<()> {
+    update_document_meta_sourced(conn, id, title, date, tags, None, DateSource::User, now)
+}
+
 fn ids(h: &[SearchHit]) -> Vec<&str> {
     h.iter().map(|h| h.doc.id.as_str()).collect()
 }
@@ -839,13 +851,14 @@ fn metadata_and_notes_update_together() {
     let dir = tempfile::tempdir().unwrap();
     let conn = open_user_db(&dir.path().join("index.db"), &Key32::from_bytes([7; 32])).unwrap();
     insert_document(&conn, &nd("d1", "Brief", "d1.pdf", &[], 100)).unwrap();
-    personal_media::user_db::update_document_meta_notes(
+    personal_media::user_db::update_document_meta_sourced(
         &conn,
         "d1",
         Some("Neuer Titel"),
         None,
         None,
         Some("kochbuch rezept"),
+        DateSource::User,
         200,
     )
     .unwrap();

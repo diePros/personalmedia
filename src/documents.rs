@@ -126,6 +126,7 @@ pub const TAGS_MAX: usize = 50;
 pub const TAG_MAX_CHARS: usize = 64;
 
 /// What an edit changes. `None` leaves a field alone.
+#[derive(Clone, Copy)]
 pub struct Edit<'a> {
     pub title: Option<&'a str>,
     /// `Some(None)` clears the date.
@@ -134,6 +135,19 @@ pub struct Edit<'a> {
     pub notes: Option<&'a str>,
     /// Whose change a changed date is recorded as.
     pub date_source: DateSource,
+}
+
+impl Default for Edit<'_> {
+    /// Changes nothing; a date change would be the user's.
+    fn default() -> Self {
+        Edit {
+            title: None,
+            date: None,
+            tags: None,
+            notes: None,
+            date_source: DateSource::User,
+        }
+    }
 }
 
 /// Edits a document on behalf of `viewer`, on the open connection: the
