@@ -100,7 +100,9 @@ const MCP_WRITE_PERMITS: usize = 2;
 pub const SHARE_PERMITS: usize = 2;
 
 /// Work done on every fresh unlock: drop OAuth grant metadata whose token
-/// rows are gone, let the extraction queue pick up pending documents and start the date backfill.
+/// rows are gone, let the extraction queue pick up pending documents, and
+/// start the one-time date backfill (a hook wired only here: another
+/// `Keyring` built around an `ExtractQueue` does not backfill).
 struct UnlockHooks {
     queue: ExtractQueue,
     sys: Arc<SystemDb>,

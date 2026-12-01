@@ -8,7 +8,7 @@
 //! drivers: [`spawn_backfill`] (a thread started on unlock) and
 //! [`run_backfill`] (to completion, for callers that want it finished).
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -49,24 +49,16 @@ pub fn set_detected(conn: &Connection, id: &str, iso: &str, now: i64) -> Result<
 }
 
 /// After extraction finished with text: detect (without the database lock),
-/// then write under it. A failure is only logged; returns whether a date was
-/// set.
-pub fn on_extracted(u: &Unlocked, id: &str, text: &str) -> bool {
+/// then write under it. A failure is only logged.
+pub fn on_extracted(u: &Unlocked, id: &str, text: &str) {
     let today = time::OffsetDateTime::now_utc().date();
     let Some(iso) = detect(text, today) else {
-        return false;
+        return;
     };
     match u.with_db(|c| set_detected(c, id, &iso, now_secs())) {
-        Ok(set) => {
-            if set {
-                tracing::info!(doc_id = %id, "document date found in text");
-            }
-            set
-        }
-        Err(e) => {
-            tracing::warn!(doc_id = %id, error = %e, "date detection failed");
-            false
-        }
+        Ok(true) => tracing::info!(doc_id = %id, "document date found in text"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(doc_id = %id, error = %e, "date detection failed"),
     }
 }
 
@@ -78,12 +70,15 @@ pub struct Backfill {
 
 /// What one [`Backfill::step`] did.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Progress {
-    /// Documents dated by this step.
-    pub set: usize,
-    /// The last batch was written and the done marker is stored (also true
-    /// when the backfill had already run).
-    pub done: bool,
+pub enum Progress {
+    /// A batch was written; `set` documents were dated.
+    More { set: usize },
+    /// The last batch was written and the done marker is stored (also when
+    /// the backfill had already run).
+    Done { set: usize },
+    /// The user was locked out before the step could finish; nothing more is
+    /// written and the marker is not stored, so the next unlock resumes.
+    LockedOut,
 }
 
 impl Backfill {
@@ -92,17 +87,25 @@ impl Backfill {
     }
 
     /// One batch: read under the lock, detect without it, write under it
-    /// again (the marker goes in with the last batch). Dateless documents
-    /// with OCR text only; transcriptions are left to the AI, as in the live
-    /// path. Does nothing once the marker is stored.
-    pub fn step(&mut self, u: &Unlocked, today: time::Date, now: i64) -> Result<Progress> {
-        let (rows, next) = u.with_db(|c| read_batch(c, &self.after, BACKFILL_BATCH))?;
+    /// again (the marker goes in with the last batch). The user's keys are
+    /// held only while the database is touched, never during detection.
+    /// Dateless documents with OCR text only; transcriptions are left to the
+    /// AI, as in the live path. Does nothing once the marker is stored.
+    pub fn step(&mut self, u: &Weak<Unlocked>, today: time::Date, now: i64) -> Result<Progress> {
+        let Some(strong) = u.upgrade() else {
+            return Ok(Progress::LockedOut);
+        };
+        let (rows, next) = strong.with_db(|c| read_batch(c, &self.after, BACKFILL_BATCH))?;
+        drop(strong);
         let dates: Vec<(String, String)> = rows
             .iter()
             .filter_map(|(id, text)| Some((id.clone(), detect(text, today)?)))
             .collect();
+        let Some(strong) = u.upgrade() else {
+            return Ok(Progress::LockedOut);
+        };
         let last = next.is_none();
-        let set = u.with_db(|c| -> Result<usize> {
+        let set = strong.with_db(|c| -> Result<usize> {
             let mut set = 0;
             for (id, iso) in &dates {
                 if set_detected(c, id, iso, now)? {
@@ -114,23 +117,27 @@ impl Backfill {
             }
             Ok(set)
         })?;
-        if let Some(id) = next {
-            self.after = id;
+        match next {
+            Some(id) => {
+                self.after = id;
+                Ok(Progress::More { set })
+            }
+            None => Ok(Progress::Done { set }),
         }
-        Ok(Progress { set, done: last })
     }
 }
 
 /// The whole backfill on the calling thread; returns how many documents were
 /// dated (zero, with nothing touched, when it already ran).
-pub fn run_backfill(u: &Unlocked, today: time::Date, now: i64) -> Result<usize> {
+pub fn run_backfill(u: &Arc<Unlocked>, today: time::Date, now: i64) -> Result<usize> {
+    let weak = Arc::downgrade(u);
     let mut backfill = Backfill::new();
     let mut total = 0;
     loop {
-        let p = backfill.step(u, today, now)?;
-        total += p.set;
-        if p.done {
-            return Ok(total);
+        match backfill.step(&weak, today, now)? {
+            Progress::More { set } => total += set,
+            Progress::Done { set } => return Ok(total + set),
+            Progress::LockedOut => unreachable!("the caller holds the Arc"),
         }
     }
 }
@@ -146,12 +153,9 @@ pub fn spawn_backfill(u: &Arc<Unlocked>) {
             let today = time::OffsetDateTime::now_utc().date();
             let mut backfill = Backfill::new();
             loop {
-                let Some(u) = weak.upgrade() else { return };
-                let step = backfill.step(&u, today, now_secs());
-                drop(u);
-                match step {
-                    Ok(Progress { done: true, .. }) => return,
-                    Ok(_) => {}
+                match backfill.step(&weak, today, now_secs()) {
+                    Ok(Progress::More { .. }) => {}
+                    Ok(Progress::Done { .. } | Progress::LockedOut) => return,
                     Err(e) => {
                         tracing::warn!(error = %e, "date backfill failed");
                         return;

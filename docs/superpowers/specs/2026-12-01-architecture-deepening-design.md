@@ -150,4 +150,4 @@ Behavior inventory (unchanged):
 
 Gone: `detect_date_iso`, `set_detected_date`, `apply_detected_date`, `backfill_*` in `user_db`, the duplicate backfill loops (test copy and extract thread), `wait_date_backfill`, `wait_locked`. Tests: `tests/dates_pipeline.rs` (policy, one-go and multi-batch backfill, the one real unlock wiring test that still polls the marker).
 
-One small difference: the backfill thread now holds its strong `Unlocked` for a whole step (read, detect, write) instead of dropping it during detection, a few milliseconds per 25 documents.
+Review follow-ups: the stepper takes a `Weak` and upgrades it only around the database reads and writes (a lock-out during detection ends it, as before); `on_extracted` returns nothing. Left on purpose: the config switch (an injected hook was considered, the flag is simpler), `run_backfill` used only by tests, an already-done index still rewrites the marker on each unlock (as before), `wait_locked` replaced by a plain assert (the hook is off in tests).
