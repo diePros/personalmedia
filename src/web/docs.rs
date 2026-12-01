@@ -1425,7 +1425,7 @@ async fn delete(
         );
     }
     let (docs, u) = (state.docs.clone(), session.unlocked.clone());
-    match tokio::task::spawn_blocking(move || docs.delete(&u, &id)).await {
+    match tokio::task::spawn_blocking(move || docs.delete(&u, &Viewer::web(), &id)).await {
         Ok(Ok(())) => redirect_to(&headers, "/documents"),
         Ok(Err(e)) => doc_error(e),
         Err(e) => internal(e),
@@ -1448,7 +1448,9 @@ async fn retry(
         return err(StatusCode::CONFLICT, "Extraction has not failed");
     }
     let (docs, u, doc_id) = (state.docs.clone(), session.unlocked.clone(), id.clone());
-    match tokio::task::spawn_blocking(move || docs.retry_extraction(&u, &doc_id)).await {
+    match tokio::task::spawn_blocking(move || docs.retry_extraction(&u, &Viewer::web(), &doc_id))
+        .await
+    {
         Ok(Ok(())) => redirect_to(&headers, &format!("/documents/{id}")),
         Ok(Err(e)) => doc_error(e),
         Err(e) => internal(e),

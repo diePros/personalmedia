@@ -515,8 +515,9 @@ impl Documents {
         Ok(doc)
     }
 
-    pub fn delete(&self, u: &Unlocked, id: &str) -> Result<(), DocError> {
-        u.with_db(|c| get_document(c, id))
+    /// Deletes a document `viewer` may see; a hidden one is `NotFound`.
+    pub fn delete(&self, u: &Unlocked, viewer: &Viewer, id: &str) -> Result<(), DocError> {
+        u.with_db(|c| viewer.document(c, id))
             .map_err(DocError::Internal)?
             .ok_or(DocError::NotFound)?;
         let path = blob_path(&self.data_dir, &u.user_id, id);
@@ -530,8 +531,14 @@ impl Documents {
             .map_err(DocError::Internal)
     }
 
-    pub fn retry_extraction(&self, u: &Arc<Unlocked>, id: &str) -> Result<(), DocError> {
-        u.with_db(|c| get_document(c, id))
+    /// Queues extraction again for a document `viewer` may see.
+    pub fn retry_extraction(
+        &self,
+        u: &Arc<Unlocked>,
+        viewer: &Viewer,
+        id: &str,
+    ) -> Result<(), DocError> {
+        u.with_db(|c| viewer.document(c, id))
             .map_err(DocError::Internal)?
             .ok_or(DocError::NotFound)?;
         u.with_db(|c| set_text(c, id, TextStatus::Pending, None, None, now_secs()))

@@ -979,18 +979,27 @@ struct NotesArgs {
 }
 
 /// The document, if this token may read it at the full level (and may use
-/// `what` at all). Off or tag-hidden documents are "not found".
-async fn full_doc(p: &Principal, id: &str, denied: &'static str) -> Result<Document, String> {
+/// `what` at all). Off or tag-hidden documents are "not found". On the open
+/// connection, so a caller can write under the same lock.
+fn full_doc_on(
+    c: &Connection,
+    p: &Principal,
+    id: &str,
+    denied: &'static str,
+) -> anyhow::Result<Result<Document, String>> {
     if p.cap() != Level::Full {
-        return Err(denied.into());
+        return Ok(Err(denied.into()));
     }
-    let (p2, id) = (p.clone(), id.to_owned());
-    let found = blocking(&p.unlocked, move |c| visible_doc(c, &p2, &id)).await?;
-    match found {
+    Ok(match visible_doc(c, p, id)? {
         None => Err(NOT_FOUND.into()),
         Some((_, level)) if level != Level::Full => Err(denied.into()),
         Some((doc, _)) => Ok(doc),
-    }
+    })
+}
+
+async fn full_doc(p: &Principal, id: &str, denied: &'static str) -> Result<Document, String> {
+    let (p2, id) = (p.clone(), id.to_owned());
+    blocking(&p.unlocked, move |c| full_doc_on(c, &p2, &id, denied)).await?
 }
 
 fn image_mime(mime: &str) -> Option<&'static str> {
@@ -1105,21 +1114,26 @@ async fn set_transcription(
             "text too long (at most {TRANSCRIPTION_MAX_CHARS} characters)"
         )));
     }
-    let doc = full_doc(p, &a.id, DENIED).await?;
-    let id = doc.id.clone();
-    let text = a.text;
-    let chars = blocking(&p.unlocked, move |c| {
-        let full = match (append, get_document_text(c, &id)?) {
+    let (p2, id, text) = (p.clone(), a.id.clone(), a.text);
+    // The visibility check and the write happen on one connection lock.
+    let (doc_id, chars) = blocking(&p.unlocked, move |c| {
+        let doc = match full_doc_on(c, &p2, &id, DENIED)? {
+            Ok(doc) => doc,
+            Err(msg) => return Ok(Err(msg)),
+        };
+        let full = match (append, get_document_text(c, &doc.id)?) {
             (true, Some(old)) if !old.trim().is_empty() => format!("{old}\n\n{text}"),
             _ => text,
         };
         let chars = full.chars().count();
         if chars <= TRANSCRIPTION_MAX_CHARS {
-            crate::user_db::set_transcription(c, &id, &full, now())?;
+            crate::user_db::set_transcription(c, &doc.id, &full, now())?;
         }
-        Ok(chars)
+        Ok(Ok((doc.id, chars)))
     })
-    .await?;
+    .await
+    .map_err(ToolError::Tool)?
+    .map_err(ToolError::Tool)?;
     if chars > TRANSCRIPTION_MAX_CHARS {
         return Err(ToolError::Tool(format!(
             "text too long (at most {TRANSCRIPTION_MAX_CHARS} characters)"
@@ -1127,9 +1141,9 @@ async fn set_transcription(
     }
     // The old text's vectors are gone; queue the new text (when semantic
     // indexing is allowed for this document).
-    let (queue, u, id) = (state.queue.clone(), p.unlocked.clone(), doc.id.clone());
+    let (queue, u, id) = (state.queue.clone(), p.unlocked.clone(), doc_id.clone());
     let _ = tokio::task::spawn_blocking(move || queue.enqueue_embed_if_needed(&u, &id)).await;
-    Ok(json!({"id": doc.id, "text_source": "transcription", "characters": chars}))
+    Ok(json!({"id": doc_id, "text_source": "transcription", "characters": chars}))
 }
 
 async fn set_notes(p: &Principal, a: NotesArgs) -> Result<Value, ToolError> {

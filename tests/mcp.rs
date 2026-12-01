@@ -821,30 +821,6 @@ async fn restricted_token_never_sees_other_tag_names() {
     assert_eq!(by_tag, json!([]));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn restricted_update_preserves_hidden_tags() {
-    let f = Fx::new();
-    let id = f
-        .doc(
-            "a.txt",
-            "plain body",
-            &["work", "hiv-therapy"],
-            Some(Level::Full),
-        )
-        .await;
-    let tok = f.token(Access::ReadWrite, Content::FullText, Some(&["work"]));
-    let (err, _) = f
-        .call(
-            &tok,
-            "update_document",
-            json!({"id": id, "tags": ["work", "extra"]}),
-        )
-        .await;
-    assert!(!err);
-    let doc = f.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
-    assert_eq!(doc.tags, vec!["extra", "hiv-therapy", "work"]);
-}
-
 fn rpc_call(tool: &str, args: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}})
 }

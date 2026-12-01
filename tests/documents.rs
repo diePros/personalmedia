@@ -287,14 +287,17 @@ async fn delete_removes_blob_and_row() {
             .await
             .unwrap(),
     );
-    e.docs.delete(&e.u, &id).unwrap();
+    e.docs.delete(&e.u, &Viewer::web(), &id).unwrap();
     assert!(!blob_path(e.dir.path(), &e.u.user_id, &id).exists());
     assert!(e.u.with_db(|c| get_document(c, &id)).unwrap().is_none());
     assert!(matches!(
         e.docs.open_plaintext(&e.u, &id),
         Err(DocError::NotFound)
     ));
-    assert!(matches!(e.docs.delete(&e.u, &id), Err(DocError::NotFound)));
+    assert!(matches!(
+        e.docs.delete(&e.u, &Viewer::web(), &id),
+        Err(DocError::NotFound)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -372,7 +375,7 @@ async fn retry_extraction_sets_pending_and_enqueues() {
             .await
             .unwrap(),
     );
-    e.docs.retry_extraction(&e.u, &id).unwrap();
+    e.docs.retry_extraction(&e.u, &Viewer::web(), &id).unwrap();
     let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
     assert_eq!(doc.text_status, TextStatus::Pending);
     assert_eq!(e.rec.0.lock().unwrap().len(), 1);
@@ -702,4 +705,25 @@ async fn edit_by_a_tag_scoped_viewer_keeps_allowed_and_hidden_tags() {
         )
     });
     assert!(matches!(r, Err(DocError::NotFound)));
+}
+
+/// A viewer who may not see a document cannot delete it, and nothing is
+/// removed: not the row, not the blob.
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_and_retry_of_a_hidden_document_are_not_found() {
+    use personal_media::user_db::{Channel, Level, set_document_access};
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    e.u.with_db(|c| set_document_access(c, &id, Channel::Web, Some(Level::Off)))
+        .unwrap();
+    assert!(matches!(
+        e.docs.delete(&e.u, &Viewer::web(), &id),
+        Err(DocError::NotFound)
+    ));
+    assert!(matches!(
+        e.docs.retry_extraction(&e.u, &Viewer::web(), &id),
+        Err(DocError::NotFound)
+    ));
+    assert!(blob_path(e.dir.path(), &e.u.user_id, &id).is_file());
+    assert!(e.u.with_db(|c| get_document(c, &id)).unwrap().is_some());
 }
