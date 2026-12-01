@@ -10,7 +10,7 @@ Output of the 2026-12-01 architecture review. Vocabulary: module, interface, dep
 | 2 | Document visibility and mutation (Viewer) | implemented on `refactor/document-access` |
 | 6 | Tag-scope policy into the Viewer / Principal | implemented on `refactor/tag-scope` |
 | 1 | One semantic-search pipeline for MCP and web | implemented on `refactor/meaning-search` |
-| 5 | Pull search/list orchestration out of `web/docs.rs` | not designed (after 1) |
+| 5 | Pull search/list orchestration out of `web/docs.rs` | implemented on `refactor/document-search` |
 | 4 | Date detection lifecycle (backfill) | not designed, independent, any time |
 
 Order: 3, 2, then grill and build 6, 1, 5 (they depend on the real interface from 2), with 4 free-floating. Not a candidate: the upload path (`Documents::store*`) is already deep.
@@ -128,3 +128,13 @@ Decisions: one async operation owns the pipeline; an `Embedder` trait is the sea
 - Stays in the adapters: query limits, the web "one meaning slot per session" rule, match percentage, HTML escaping, notices, JSON shape.
 - Tests: `tests/meaning.rs` (8, fake model). Deleted: `mcp_semantic::semantic_search_without_candidates_does_not_load_the_model` (covered by the fake-model tests). Kept on purpose after review: the real-model `semantic_search_ignores_non_full_documents_and_tokens` and `web_semantic_search_respects_switchboard`, because they also prove each adapter passes the right Viewer (the fake tests cannot see that; `AppState.engine` is the concrete engine).
 - Known, not done: the pipeline scans the candidates twice (pre-check, then search), as both adapters did before.
+
+## Candidate 5: find (as built)
+
+Decisions: one module for list, words and meaning; web `/documents` and `/search` use all three, MCP `search_documents` and `list_documents` use words and list (MCP `semantic_search` stays on `meaning::search`); the module takes a limit and an offset and reports `has_next` by fetching one extra row; meaning results are re-sorted newest-first inside the module (still the best N by score, as before); the one-meaning-slot rule, rendering and notices stay in web; tests that prove a surface passes the right viewer or mode stay, only clear duplicates may go (none were deleted).
+
+- `find::find(unlocked, viewer, Request{ mode, criteria, newest, limit, offset }) -> Outcome::{Unavailable, Found{items, has_next}}`. `Mode::Meaning` carries its engine, text, best-N limit and passage cap. `Found` has the document, its level (words), the snippet or passage and the score (meaning).
+- `ListFilter::narrows()` replaces the web's inline "is a filter active" flag.
+- Gone from the surfaces: the web `meaning_results`, the hand-built `search`/`list_documents` calls with `scoped` and `redact_tags` in MCP, and the meaning sort in the web handler.
+- Tests: `tests/find.rs` (7, fake model); shared helpers in `tests/common/semantic.rs`.
+- Review follow-ups: meaning ignores the paging fields and sort of the criteria (zeroed in `find`); limit and offset are range-checked; `redact_tags` takes an iterator, so no document is cloned; `row_for` derives its branch from the item; the web slot is released right after `find`; the test helper hashes the whole id. Left on purpose: MCP `semantic_search` stays on `meaning::search` (decided in Q2); the Search page loads its tag list in a second database round trip.

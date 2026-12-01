@@ -35,3 +35,5 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 **Meaning search**: search by embedding similarity instead of words (MCP `semantic_search`, the web "by meaning" search). One pipeline, `meaning::search` (`src/meaning.rs`): model available? anything visible? embed the query, find the best passage per document. Each surface maps the outcome (unavailable, or hits) to its own vocabulary. Only documents at Full on the viewer's channel and with the semantic index switch at Full take part.
 
 **Embedder**: what the pipeline needs from the model (available? embed a query). The real model is `embed::Engine`; tests use a fake.
+
+**Find**: getting documents for a viewer as a list, a word search or a meaning search, paged and sorted (`find::find`, `src/find.rs`). It applies the viewer's scope and redacts hidden tag names, so a surface (web page, MCP tool) cannot forget either. The web one-meaning-query-per-session rule, query length rules, rendering and notices stay in the surfaces.

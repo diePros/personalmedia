@@ -124,7 +124,11 @@ impl Viewer {
     }
 
     /// Drops tag names outside the allow-list from `docs` (no-op without one).
-    pub fn redact_tags(&self, c: &Connection, docs: &mut [Document]) -> Result<()> {
+    pub fn redact_tags<'a>(
+        &self,
+        c: &Connection,
+        docs: impl IntoIterator<Item = &'a mut Document>,
+    ) -> Result<()> {
         if let Some(allowed) = self.allowed_tag_names(c)? {
             for d in docs {
                 d.tags.retain(|t| allowed.contains(t));

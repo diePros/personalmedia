@@ -4,6 +4,8 @@
 //! everything here is `#[allow(dead_code)]`.
 #![allow(dead_code)]
 
+pub mod semantic;
+
 use std::net::SocketAddr;
 
 use axum::Router;

@@ -4,99 +4,12 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
-use common::*;
-use personal_media::embed::MODEL;
-use personal_media::embed::chunk::Chunk;
+use common::semantic::*;
 use personal_media::keyring::Unlocked;
-use personal_media::meaning::{Embedder, Hit, Outcome, search};
-use personal_media::user_db::vectors::replace_vectors;
-use personal_media::user_db::{
-    Channel, Level, ListFilter, NewDocument, TextStatus, Viewer, insert_document,
-    set_document_access, set_text, tag_ids,
-};
-
-/// A model that embeds every query to `vec` and counts how often it is asked.
-struct Fake {
-    available: bool,
-    fail: bool,
-    vec: Vec<f32>,
-    embeds: AtomicUsize,
-}
-
-impl Fake {
-    fn new(vec: Vec<f32>) -> Arc<Fake> {
-        Arc::new(Fake {
-            available: true,
-            fail: false,
-            vec,
-            embeds: AtomicUsize::new(0),
-        })
-    }
-
-    fn embeds(&self) -> usize {
-        self.embeds.load(Ordering::SeqCst)
-    }
-}
-
-impl Embedder for Fake {
-    fn is_available(&self) -> bool {
-        self.available
-    }
-
-    fn embed_query(&self, _: &str) -> anyhow::Result<Vec<f32>> {
-        self.embeds.fetch_add(1, Ordering::SeqCst);
-        if self.fail {
-            anyhow::bail!("model blew up");
-        }
-        Ok(self.vec.clone())
-    }
-}
-
-fn setup() -> (TestApp, Arc<Unlocked>) {
-    let t = TestApp::new();
-    let c = t.session_for("alice");
-    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
-    (t, u)
-}
-
-/// A document with text and one vector, indexed for semantic search.
-fn doc(u: &Unlocked, id: &str, tags: &[&str], text: &str, vector: Vec<f32>) {
-    doc_dated(u, id, tags, None, text, vector);
-}
-
-fn doc_dated(
-    u: &Unlocked,
-    id: &str,
-    tags: &[&str],
-    date: Option<&str>,
-    text: &str,
-    vector: Vec<f32>,
-) {
-    u.with_db(|c| {
-        insert_document(
-            c,
-            &NewDocument {
-                id: id.into(),
-                wrapped_dek: vec![1],
-                original_filename: format!("{id}.txt"),
-                title: id.into(),
-                mime: "text/plain".into(),
-                size: 1,
-                sha256: [id.as_bytes()[0]; 32],
-                document_date: date.map(str::to_owned),
-                tags: tags.iter().map(|t| t.to_string()).collect(),
-                created_at: 100,
-            },
-        )
-        .unwrap();
-        set_text(c, id, TextStatus::Done, Some(text), None, 1).unwrap();
-        set_document_access(c, id, Channel::SemanticIndex, Some(Level::Full)).unwrap();
-        let end = text.chars().count();
-        replace_vectors(c, id, MODEL.name, &[(Chunk { start: 0, end }, vector)]).unwrap();
-    });
-}
+use personal_media::meaning::{Hit, Outcome, search};
+use personal_media::user_db::{Channel, Level, ListFilter, Viewer, set_document_access, tag_ids};
 
 async fn run(
     engine: &Arc<Fake>,
@@ -256,7 +169,6 @@ async fn a_level_below_full_hides_the_document_on_its_channel() {
     let mut n = 0u8;
     for hide in [Level::Metadata, Level::Off] {
         for channel in [Channel::Web, Channel::Mcp, Channel::SemanticIndex] {
-            // Each document needs its own first letter (the test sha).
             let id = format!("{}-{channel:?}-{hide:?}", (b'a' + n) as char);
             n += 1;
             doc(&u, &id, &[], "text", vec![1.0, 0.0]);

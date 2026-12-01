@@ -159,6 +159,15 @@ pub struct ListFilter {
 }
 
 impl ListFilter {
+    /// Whether the criteria narrow the set (tags, dates, transcription), as
+    /// opposed to asking for everything the viewer may see.
+    pub fn narrows(&self) -> bool {
+        !self.tags_all.is_empty()
+            || self.date_from.is_some()
+            || self.date_to.is_some()
+            || self.needs_transcription
+    }
+
     fn limit(&self) -> i64 {
         if self.limit == 0 {
             50
