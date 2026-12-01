@@ -38,7 +38,7 @@ use crate::user_db::documents::get_document_text;
 use crate::user_db::vectors::embed_status_words;
 use crate::user_db::vectors::{has_candidates, passage, search as vectors_search};
 use crate::user_db::{
-    AccessFilter, Channel, Document, Level, ListFilter, TextStatus, document_overrides,
+    AccessFilter, Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides,
     effective_level, get_access_defaults, get_document, list_documents, list_tags_visible, search,
     set_document_access,
 };
@@ -205,11 +205,10 @@ async fn visible(
 ) -> Result<Option<(Document, Level)>, Response> {
     let id = id.to_owned();
     let found = db(u, move |c| -> anyhow::Result<Option<(Document, Level)>> {
-        let Some(doc) = get_document(c, &id)? else {
+        let Some(seen) = Viewer::web().document(c, &id)? else {
             return Ok(None);
         };
-        let level = web_level(c, &id)?;
-        Ok((level >= min && level > Level::Off).then_some((doc, level)))
+        Ok((seen.level >= min).then_some((seen.doc, seen.level)))
     })
     .await?
     .map_err(internal)?;

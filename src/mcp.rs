@@ -40,8 +40,8 @@ use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
 use crate::keyring::Unlocked;
 use crate::tokens::{AuthFail, Principal, authenticate, parse_bearer};
 use crate::user_db::{
-    DateSource, Document, Level, effective_level, get_document, get_document_text, list_documents,
-    list_tags_visible, search, update_document_meta_sourced,
+    DateSource, Document, Level, get_document_text, list_documents, list_tags_visible, search,
+    update_document_meta_sourced,
 };
 use crate::web::AppState;
 use crate::web::ratelimit::{client_ip, mcp_ip_key, too_many_requests};
@@ -764,19 +764,7 @@ fn visible_doc(
     p: &Principal,
     id: &str,
 ) -> anyhow::Result<Option<(Document, Level)>> {
-    let Some(doc) = get_document(c, id)? else {
-        return Ok(None);
-    };
-    let level = effective_level(c, id, crate::user_db::Channel::Mcp, p.cap())?;
-    if level == Level::Off {
-        return Ok(None);
-    }
-    if let Some(allowed) = p.allowed_tag_names(c)?
-        && !doc.tags.iter().any(|t| allowed.contains(t))
-    {
-        return Ok(None);
-    }
-    Ok(Some((doc, level)))
+    Ok(p.viewer().document(c, id)?.map(|s| (s.doc, s.level)))
 }
 
 async fn get_doc(p: &Principal, a: IdArgs) -> Result<Value, String> {
