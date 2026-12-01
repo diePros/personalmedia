@@ -630,29 +630,53 @@ async fn change_password(
             // Remembered devices were granted under the old password, this
             // browser's included. They go first, so no resume can start a
             // session after the other sessions are ended below.
-            let (sys, u) = (state.sys.clone(), session.unlocked.clone());
-            let revoked = match blocking(move || crate::devices::revoke_all_devices(&sys, &u)).await
-            {
-                Ok(r) => r.map(|_| ()),
-                Err(_) => Err(anyhow::anyhow!("device revocation task failed")),
-            };
+            let (st, u, sid, did) = (
+                state.clone(),
+                session.unlocked.clone(),
+                session.id.clone(),
+                session.device_id.clone(),
+            );
+            let out = blocking(move || {
+                crate::devices::revoke(
+                    &st.sys,
+                    &st.sessions,
+                    &u,
+                    crate::devices::Targets::All,
+                    Some(crate::devices::CurrentSession {
+                        id: &sid,
+                        device_id: did.as_deref(),
+                    }),
+                )
+            })
+            .await;
             // The password is the credential of the other browsers, so they
             // go, whether or not the revoke worked.
-            state
-                .sessions
-                .remove_user_except(&session.user_id, &session.id);
             state.tokens.evict_user(&session.user_id);
-            if let Err(e) = revoked {
+            let (revoke_failure, own_device_gone) = match out {
+                Ok(o) => (o.failure.map(|f| f.to_string()), o.current_device_revoked),
+                Err(_) => {
+                    // The task died before it could end the other sessions.
+                    state
+                        .sessions
+                        .remove_user_except(&session.user_id, &session.id);
+                    (Some("device revocation task failed".to_owned()), false)
+                }
+            };
+            if let Some(e) = revoke_failure {
                 tracing::error!(error = %e, "could not revoke devices after password change");
-                return failure(
+                let mut resp = failure(
                     &state,
                     &session,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Password changed, but remembered devices could not be signed out. Revoke them under Remembered devices.",
                 )
                 .await;
+                if own_device_gone {
+                    resp.headers_mut()
+                        .append(header::SET_COOKIE, clear_device_cookie());
+                }
+                return resp;
             }
-            state.sessions.clear_device(&session.id);
             let mut resp = redirect(&headers, "/settings?notice=password");
             resp.headers_mut()
                 .append(header::SET_COOKIE, clear_device_cookie());
@@ -1175,85 +1199,85 @@ async fn revoke_device_route(
     Path(id): Path<String>,
     CsrfForm(_): CsrfForm<NoFields>,
 ) -> Response {
-    let (u, sys, id2) = (session.unlocked.clone(), state.sys.clone(), id.clone());
-    let is_current = session.device_id.as_deref() == Some(id.as_str());
-    match blocking(move || crate::devices::revoke_device(&sys, &u, &id2)).await {
-        Ok(Ok(true)) => {
-            // Revoking this browser's own device keeps its session going.
-            if is_current {
-                state.sessions.clear_device(&session.id);
-            }
-            state.sessions.remove_device(&id);
-        }
-        Ok(Ok(false)) => return StatusCode::NOT_FOUND.into_response(),
-        Ok(Err(e)) => {
-            tracing::error!(error = %e, "could not revoke device");
-            // The row may already be gone: its sessions end regardless,
-            // except the one the user is working in.
-            if is_current {
-                state.sessions.clear_device(&session.id);
-            }
-            state.sessions.remove_device(&id);
-            return failure(
-                &state,
-                &session,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The device could not be fully revoked. Try again.",
-            )
-            .await;
-        }
+    let (st, u, id2) = (state.clone(), session.unlocked.clone(), id.clone());
+    let (sid, did) = (session.id.clone(), session.device_id.clone());
+    let out = blocking(move || {
+        crate::devices::revoke(
+            &st.sys,
+            &st.sessions,
+            &u,
+            crate::devices::Targets::Devices(&[id2.as_str()]),
+            Some(crate::devices::CurrentSession {
+                id: &sid,
+                device_id: did.as_deref(),
+            }),
+        )
+    })
+    .await;
+    let out = match out {
+        Ok(o) => o,
         Err(r) => return r,
-    }
-    let mut resp = redirect(&headers, "/settings?notice=device_revoked");
-    if is_current {
+    };
+    let mut resp = if let Some(e) = out.failure {
+        tracing::error!(error = %e, "could not revoke device");
+        // Its sessions ended regardless, except the one the user is working in.
+        failure(
+            &state,
+            &session,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The device could not be fully revoked. Try again.",
+        )
+        .await
+    } else if out.revoked.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    } else {
+        redirect(&headers, "/settings?notice=device_revoked")
+    };
+    // Also after a failed cleanup: once the row is gone the cookie is dead,
+    // and a retry would no longer know it is this browser's.
+    if out.current_device_revoked {
         resp.headers_mut()
             .append(header::SET_COOKIE, clear_device_cookie());
     }
     resp
 }
 
-/// Signs out every remembered device except the one this session belongs to.
+/// Signs out every remembered device except the one this session belongs to,
+/// and every other session of the user.
 async fn revoke_other_devices(
     State(state): State<AppState>,
     headers: HeaderMap,
     CurrentUser(session): CurrentUser,
     CsrfForm(_): CsrfForm<NoFields>,
 ) -> Response {
-    let (u, sys, keep) = (
-        session.unlocked.clone(),
-        state.sys.clone(),
-        session.device_id.clone(),
-    );
-    let result = blocking(move || {
-        // Based on the system rows: a device without metadata is revoked too.
-        let ids = match sys.delete_device_tokens_except(&u.user_id, keep.as_deref()) {
-            Ok(ids) => ids,
-            Err(e) => return (Vec::new(), Some((true, e))),
-        };
-        let meta = u.with_db(|c| {
-            ids.iter()
-                .try_for_each(|id| crate::user_db::delete_device_meta(c, id))
-        });
-        (ids, meta.err().map(|e| (false, e)))
+    let (st, u) = (state.clone(), session.unlocked.clone());
+    let (sid, did) = (session.id.clone(), session.device_id.clone());
+    let out = blocking(move || {
+        crate::devices::revoke(
+            &st.sys,
+            &st.sessions,
+            &u,
+            crate::devices::Targets::Others,
+            Some(crate::devices::CurrentSession {
+                id: &sid,
+                device_id: did.as_deref(),
+            }),
+        )
     })
     .await;
-    let (ids, err) = match result {
-        Ok(r) => r,
+    let out = match out {
+        Ok(o) => o,
         Err(r) => return r,
     };
-    // Sessions end for every row that is gone, even if the meta cleanup failed.
-    for id in &ids {
-        state.sessions.remove_device(id);
-    }
-    state
-        .sessions
-        .remove_user_except(&session.user_id, &session.id);
-    if let Some((system_failed, e)) = err {
-        tracing::error!(error = %e, "could not fully revoke other devices");
-        let msg = if system_failed {
-            "Other devices could not be signed out. Try again."
-        } else {
-            "Other devices were signed out, but their list could not be fully cleaned up. Reload this page."
+    if let Some(f) = out.failure {
+        tracing::error!(error = %f, "could not fully revoke other devices");
+        let msg = match f {
+            crate::devices::RevokeFailure::System(_) => {
+                "Other devices could not be signed out. Try again."
+            }
+            crate::devices::RevokeFailure::Meta(_) => {
+                "Other devices were signed out, but their list could not be fully cleaned up. Reload this page."
+            }
         };
         return failure(&state, &session, StatusCode::INTERNAL_SERVER_ERROR, msg).await;
     }

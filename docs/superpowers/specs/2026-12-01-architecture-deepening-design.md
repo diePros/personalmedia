@@ -6,7 +6,7 @@ Output of the 2026-12-01 architecture review. Vocabulary: module, interface, dep
 
 | # | Candidate | Status |
 |---|-----------|--------|
-| 3 | Device revocation lifecycle | designed |
+| 3 | Device revocation lifecycle | implemented on `refactor/device-revocation` |
 | 2 | Document visibility and mutation (Viewer) | designed |
 | 6 | Tag-scope policy into the Viewer / Principal | not designed (small after 2) |
 | 1 | One semantic-search pipeline for MCP and web | not designed (after 2) |
@@ -35,6 +35,7 @@ Decisions:
 - Out of scope: `tokens.evict_user` (MCP token cache) and user deletion in `admin.rs`.
 - Typed outcome: the ids revoked, which half failed (system row, metadata cleanup, neither), and whether the current device was included. Handlers map it to notices and status.
 - Tests: fault injection through the real databases first; add a storage trait only if that proves impractical. Cookie-expiry tests that need the 1.1 s sleep stay in the HTTP layer.
+- Outcome (as built): `revoke()` returns the revoked ids, the first/most severe failure (`System` outranks `Meta`) and whether the current session's device was revoked. Ownership is decided by the system row (kind `device`, same user), so a device row without metadata is revoked and a foreign id is ignored. Session ending is scoped to the acting user (`SessionStore::remove_user_device`). The settings and password-change handlers clear the device cookie whenever the current device's row is gone, even if the cleanup failed. Accepted trade-off: after a failed revoke the current session loses its device link while the cookie stays.
 
 ## Candidate 2: document visibility and mutation
 

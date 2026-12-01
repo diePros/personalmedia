@@ -78,14 +78,12 @@ fn start_session(
     {
         // The old login's remembered device must not outlive it.
         revoke_logged(state, &old.unlocked, device_id);
-        state.sessions.remove_device(device_id);
     }
     // So must the device named by this browser's cookie (it can be a different
     // one than the session's, or there may be no session at all). Only a
     // device of the user logging in can be revoked here.
     if let Some(id) = device_cookie_id(headers) {
         revoke_logged(state, &unlocked, id);
-        state.sessions.remove_device(id);
     }
     // A share staged before login (`POST /share` without a session) continues
     // on its review page, once. Not after signup/recovery, which first have to
@@ -141,8 +139,17 @@ fn start_session(
     resp
 }
 
+/// Revokes a device (its sessions end whatever the storage does) and logs a
+/// storage failure.
 fn revoke_logged(state: &AppState, unlocked: &crate::keyring::Unlocked, device_id: &str) {
-    if let Err(e) = crate::devices::revoke_device(&state.sys, unlocked, device_id) {
+    let r = crate::devices::revoke(
+        &state.sys,
+        &state.sessions,
+        unlocked,
+        crate::devices::Targets::Devices(&[device_id]),
+        None,
+    );
+    if let Some(e) = r.failure {
         tracing::error!(error = %e, "could not revoke device");
     }
 }
@@ -594,12 +601,21 @@ async fn logout(
             let res = tokio::task::spawn_blocking(move || {
                 let r = crate::devices::resume_device(&st, &token, now())
                     .map_err(|_| anyhow::anyhow!("device cookie did not verify"))?;
-                crate::devices::revoke_device(&st.sys, &r.unlocked, &r.device_id)?;
-                anyhow::Ok(r.device_id)
+                let out = crate::devices::revoke(
+                    &st.sys,
+                    &st.sessions,
+                    &r.unlocked,
+                    crate::devices::Targets::Devices(&[r.device_id.as_str()]),
+                    None,
+                );
+                anyhow::Ok(out.failure)
             })
             .await;
             match res {
-                Ok(Ok(id)) => state.sessions.remove_device(&id),
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(e))) => {
+                    tracing::warn!(error = %e, "could not forget device on logout");
+                }
                 Ok(Err(e)) => tracing::warn!(error = %e, "could not forget device on logout"),
                 Err(e) => tracing::error!(error = %e, "device logout task failed"),
             }
@@ -625,18 +641,22 @@ async fn logout(
         let st = state.clone();
         let unlocked = session.unlocked.clone();
         let res = tokio::task::spawn_blocking(move || {
-            for id in &ids {
-                // Revokes only devices of this user. Try every id.
-                match crate::devices::revoke_device(&st.sys, &unlocked, id) {
-                    Ok(true) => st.sessions.remove_device(id),
-                    Ok(false) => {}
-                    Err(e) => tracing::error!(error = %e, "could not revoke device on logout"),
-                }
-            }
+            // Revokes only devices of this user. Tries every id.
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            crate::devices::revoke(
+                &st.sys,
+                &st.sessions,
+                &unlocked,
+                crate::devices::Targets::Devices(&ids),
+                None,
+            )
+            .failure
         })
         .await;
-        if let Err(e) = res {
-            tracing::error!(error = %e, "device logout task failed");
+        match res {
+            Ok(Some(e)) => tracing::error!(error = %e, "could not revoke device on logout"),
+            Ok(None) => {}
+            Err(e) => tracing::error!(error = %e, "device logout task failed"),
         }
     }
     if device_token(&headers).is_some() || session.device_id.is_some() {
@@ -723,16 +743,32 @@ async fn recover(
             // Remembered devices were granted under the old credentials. They
             // go first, so no resume can start a session after the sessions
             // are ended below. A new remember still works: it is a fresh device.
-            let (sys, u2) = (state.sys.clone(), unlocked.clone());
-            let revoked =
-                tokio::task::spawn_blocking(move || crate::devices::revoke_all_devices(&sys, &u2))
-                    .await
-                    .unwrap_or_else(|e| Err(anyhow::anyhow!("device revocation task failed: {e}")));
-            // The old password may be compromised: no other session or cached
-            // token unlock survives the recovery, whether or not the revoke worked.
-            state.sessions.remove_user(&user.id);
+            // The old password may be compromised: no other session survives
+            // the recovery (the revocation ends them whether or not the
+            // storage worked), and neither does a cached token unlock.
+            let st = state.clone();
+            let u2 = unlocked.clone();
+            let revoked = match tokio::task::spawn_blocking(move || {
+                crate::devices::revoke(
+                    &st.sys,
+                    &st.sessions,
+                    &u2,
+                    crate::devices::Targets::All,
+                    None,
+                )
+                .failure
+            })
+            .await
+            {
+                Ok(failure) => failure.map(|f| f.to_string()),
+                Err(e) => {
+                    // The task died before it could end the sessions.
+                    state.sessions.remove_user(&user.id);
+                    Some(format!("device revocation task failed: {e}"))
+                }
+            };
             state.tokens.evict_user(&user.id);
-            if let Err(e) = revoked {
+            if let Some(e) = revoked {
                 tracing::error!(error = %e, "could not revoke devices after recovery");
                 return recover_error(
                     StatusCode::INTERNAL_SERVER_ERROR,

@@ -994,3 +994,29 @@ async fn failed_revoke_on_logout_still_ends_the_devices_sessions() {
         "device B's session ends although its row could not be deleted"
     );
 }
+
+/// Once the system row is gone the cookie is dead, even if the metadata
+/// cleanup failed and the page says so; a retry could not find it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_this_device_with_a_failed_cleanup_still_clears_the_cookie() {
+    let (app, _) = setup().await;
+    let resp_b = login(&app, true).await;
+    let token_b = device_of(&resp_b).unwrap();
+    let (client_b, _) = settings_client(&app, &resp_b).await;
+    let u = app.state.sessions.get(&client_b.cookie).unwrap().unlocked;
+    u.with_db(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER fail_meta_delete BEFORE DELETE ON device_meta \
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )?;
+        anyhow::Ok(())
+    })
+    .unwrap();
+    let id_b = device_id_of_token(&token_b);
+    let resp = app
+        .post_form(&format!("/settings/devices/{id_b}/revoke"), &[], &client_b)
+        .await;
+    assert_eq!(resp.status(), 500);
+    assert!(clears_device_cookie(&resp));
+    assert!(!resumes(&app, &token_b).await);
+}

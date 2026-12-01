@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use common::*;
 use personal_media::devices::{
-    DEVICE_TTL_SECS, MAX_DEVICES, create_device, device_label, resume_device, revoke_all_devices,
-    revoke_device,
+    CurrentSession, DEVICE_TTL_SECS, MAX_DEVICES, RevokeFailure, Targets, create_device,
+    device_label, resume_device, revoke,
 };
 use personal_media::keyring::Unlocked;
 use personal_media::tokens::{authenticate, create_token};
@@ -109,13 +109,61 @@ async fn twenty_first_device_evicts_least_recently_used() {
     );
 }
 
+/// A session of alice's, tied to `device` if given. Returns its id.
+fn session_on(t: &TestApp, u: &Arc<Unlocked>, device: Option<&str>) -> String {
+    let user = t.state.sys.user_by_name("alice").unwrap().unwrap();
+    t.state
+        .sessions
+        .create(&user, u.clone(), None, device.map(str::to_owned))
+        .0
+}
+
+fn live(t: &TestApp, session: &str) -> bool {
+    t.state.sessions.get(session).is_some()
+}
+
+/// Makes the system `tokens` table refuse deletes, like a failing disk.
+fn break_system_deletes(t: &TestApp) {
+    let conn =
+        rusqlite::Connection::open(t.dir.path().join(personal_media::system_db::SYSTEM_DB_FILE))
+            .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_token_delete BEFORE DELETE ON tokens \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .unwrap();
+}
+
+/// Makes the user's device metadata refuse deletes.
+fn break_meta_deletes(u: &Unlocked) {
+    u.with_db(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER fail_meta_delete BEFORE DELETE ON device_meta \
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )?;
+        anyhow::Ok(())
+    })
+    .unwrap();
+}
+
+fn current<'a>(id: &'a str, device: Option<&'a str>) -> Option<CurrentSession<'a>> {
+    Some(CurrentSession {
+        id,
+        device_id: device,
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn revoke_one_and_foreign_device() {
     let (t, u) = setup();
-    let a = create_device(&t.state.sys, &u, "a", NOW).unwrap();
-    let b = create_device(&t.state.sys, &u, "b", NOW).unwrap();
-    assert!(!revoke_device(&t.state.sys, &u, "nope").unwrap());
-    assert!(revoke_device(&t.state.sys, &u, id_of(&a)).unwrap());
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let b = create_device(sys, &u, "b", NOW).unwrap();
+    let out = revoke(sys, ss, &u, Targets::Devices(&["nope"]), None);
+    assert!(out.revoked.is_empty() && out.failure.is_none());
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&a)]), None);
+    assert_eq!(out.revoked, [id_of(&a)]);
+    assert!(out.failure.is_none());
     assert!(resume_device(&t.state, &a, NOW + 1).is_err());
     assert!(resume_device(&t.state, &b, NOW + 1).is_ok());
 }
@@ -131,7 +179,8 @@ async fn revoke_all_devices_keeps_mcp_tokens() {
     let mcp = create_token(&t.state.sys, &u, "bot", scope, NOW).unwrap();
     let d1 = create_device(&t.state.sys, &u, "a", NOW).unwrap();
     let d2 = create_device(&t.state.sys, &u, "b", NOW).unwrap();
-    assert_eq!(revoke_all_devices(&t.state.sys, &u).unwrap(), 2);
+    let out = revoke(&t.state.sys, &t.state.sessions, &u, Targets::All, None);
+    assert_eq!(out.revoked.len(), 2);
     assert!(resume_device(&t.state, &d1, NOW + 1).is_err());
     assert!(resume_device(&t.state, &d2, NOW + 1).is_err());
     assert!(u.with_db(list_device_meta).unwrap().is_empty());
@@ -140,6 +189,259 @@ async fn revoke_all_devices_keeps_mcp_tokens() {
         .await
         .unwrap();
     assert!(ok);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_device_ends_only_its_sessions() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let b = create_device(sys, &u, "b", NOW).unwrap();
+    let (on_a, on_b) = (
+        session_on(&t, &u, Some(id_of(&a))),
+        session_on(&t, &u, Some(id_of(&b))),
+    );
+    let plain = session_on(&t, &u, None);
+    revoke(sys, ss, &u, Targets::Devices(&[id_of(&a)]), None);
+    assert!(!live(&t, &on_a));
+    assert!(live(&t, &on_b) && live(&t, &plain));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_the_current_device_keeps_its_session_without_the_device() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let here = session_on(&t, &u, Some(id_of(&a)));
+    let out = revoke(
+        sys,
+        ss,
+        &u,
+        Targets::Devices(&[id_of(&a)]),
+        current(&here, Some(id_of(&a))),
+    );
+    assert!(out.current_device_revoked);
+    let s = ss.get(&here).expect("the session in use survives");
+    assert_eq!(s.device_id, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_system_revoke_still_ends_the_sessions() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let on_a = session_on(&t, &u, Some(id_of(&a)));
+    break_system_deletes(&t);
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&a)]), None);
+    assert!(matches!(out.failure, Some(RevokeFailure::System(_))));
+    assert!(out.revoked.is_empty());
+    assert!(!live(&t, &on_a));
+    assert!(
+        resume_device(&t.state, &a, NOW + 1).is_ok(),
+        "the row is still there: the caller is told it failed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_meta_cleanup_still_revokes_access_and_ends_sessions() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let on_a = session_on(&t, &u, Some(id_of(&a)));
+    break_meta_deletes(&u);
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&a)]), None);
+    assert!(matches!(out.failure, Some(RevokeFailure::Meta(_))));
+    assert_eq!(
+        out.revoked,
+        [id_of(&a)],
+        "the system row, which grants access, is gone"
+    );
+    assert!(!live(&t, &on_a));
+    assert!(resume_device(&t.state, &a, NOW + 1).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn others_keeps_the_current_device_and_ends_every_other_session() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let b = create_device(sys, &u, "b", NOW).unwrap();
+    let here = session_on(&t, &u, Some(id_of(&a)));
+    let (on_b, plain) = (
+        session_on(&t, &u, Some(id_of(&b))),
+        session_on(&t, &u, None),
+    );
+    let out = revoke(
+        sys,
+        ss,
+        &u,
+        Targets::Others,
+        current(&here, Some(id_of(&a))),
+    );
+    assert_eq!(out.revoked, [id_of(&b)]);
+    assert!(!out.current_device_revoked);
+    assert!(live(&t, &here));
+    assert_eq!(ss.get(&here).unwrap().device_id.as_deref(), Some(id_of(&a)));
+    assert!(!live(&t, &on_b) && !live(&t, &plain));
+    assert!(resume_device(&t.state, &a, NOW + 1).is_ok());
+    assert!(resume_device(&t.state, &b, NOW + 1).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_others_revoke_still_ends_every_other_session() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let b = create_device(sys, &u, "b", NOW).unwrap();
+    let here = session_on(&t, &u, Some(id_of(&a)));
+    let on_b = session_on(&t, &u, Some(id_of(&b)));
+    break_system_deletes(&t);
+    let out = revoke(
+        sys,
+        ss,
+        &u,
+        Targets::Others,
+        current(&here, Some(id_of(&a))),
+    );
+    assert!(matches!(out.failure, Some(RevokeFailure::System(_))));
+    assert!(live(&t, &here));
+    assert!(!live(&t, &on_b));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_without_a_current_session_ends_every_session() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let (on_a, plain) = (
+        session_on(&t, &u, Some(id_of(&a))),
+        session_on(&t, &u, None),
+    );
+    revoke(sys, ss, &u, Targets::All, None);
+    assert!(!live(&t, &on_a) && !live(&t, &plain));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_all_revoke_still_ends_other_sessions_and_unlinks_the_current_one() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let b = create_device(sys, &u, "b", NOW).unwrap();
+    let here = session_on(&t, &u, Some(id_of(&a)));
+    let on_b = session_on(&t, &u, Some(id_of(&b)));
+    break_system_deletes(&t);
+    let out = revoke(sys, ss, &u, Targets::All, current(&here, Some(id_of(&a))));
+    assert!(matches!(out.failure, Some(RevokeFailure::System(_))));
+    assert!(!out.current_device_revoked, "the row is still there");
+    assert!(!live(&t, &on_b));
+    assert_eq!(ss.get(&here).unwrap().device_id, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_row_without_metadata_is_revoked_and_its_sessions_end() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let on_a = session_on(&t, &u, Some(id_of(&a)));
+    u.with_db(|c| personal_media::user_db::delete_device_meta(c, id_of(&a)))
+        .unwrap();
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&a)]), None);
+    assert_eq!(out.revoked, [id_of(&a)]);
+    assert!(out.failure.is_none());
+    assert!(!live(&t, &on_a));
+    assert!(resume_device(&t.state, &a, NOW + 1).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_users_device_is_left_alone() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let bob = t.session_for("bob");
+    let bob_u = t.state.sessions.get(&bob.cookie).unwrap().unlocked;
+    let theirs = create_device(sys, &bob_u, "bob's", NOW).unwrap();
+    let bob_user = sys.user_by_name("bob").unwrap().unwrap();
+    let (bob_session, _) = ss.create(
+        &bob_user,
+        bob_u.clone(),
+        None,
+        Some(id_of(&theirs).to_owned()),
+    );
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&theirs)]), None);
+    assert!(out.revoked.is_empty() && out.failure.is_none());
+    assert!(
+        live(&t, &bob_session),
+        "a session of another user never ends"
+    );
+    assert!(resume_device(&t.state, &theirs, NOW + 1).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_lookup_never_ends_another_users_session() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let bob = t.session_for("bob");
+    let bob_u = t.state.sessions.get(&bob.cookie).unwrap().unlocked;
+    let theirs = create_device(sys, &bob_u, "bob's", NOW).unwrap();
+    let bob_user = sys.user_by_name("bob").unwrap().unwrap();
+    let (bob_session, _) = ss.create(
+        &bob_user,
+        bob_u.clone(),
+        None,
+        Some(id_of(&theirs).to_owned()),
+    );
+    // The ownership lookup itself fails: the system database is gone.
+    let conn =
+        rusqlite::Connection::open(t.dir.path().join(personal_media::system_db::SYSTEM_DB_FILE))
+            .unwrap();
+    conn.execute_batch("ALTER TABLE tokens RENAME TO tokens_away;")
+        .unwrap();
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&theirs)]), None);
+    assert!(matches!(out.failure, Some(RevokeFailure::System(_))));
+    assert!(live(&t, &bob_session));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_that_leaves_access_outranks_a_failed_cleanup() {
+    let (t, u) = setup();
+    let (sys, ss) = (&t.state.sys, &t.state.sessions);
+    let a = create_device(sys, &u, "a", NOW).unwrap();
+    let b = create_device(sys, &u, "b", NOW).unwrap();
+    // Cleanup of A fails (metadata delete); B's system row cannot be deleted.
+    let conn =
+        rusqlite::Connection::open(t.dir.path().join(personal_media::system_db::SYSTEM_DB_FILE))
+            .unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER keep_b BEFORE DELETE ON tokens WHEN old.token_id = '{}' \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        id_of(&b)
+    ))
+    .unwrap();
+    break_meta_deletes(&u);
+    let out = revoke(sys, ss, &u, Targets::Devices(&[id_of(&a), id_of(&b)]), None);
+    assert!(matches!(out.failure, Some(RevokeFailure::System(_))));
+    assert_eq!(out.revoked, [id_of(&a)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_meta_cleanup_for_all_and_others_still_revokes_access() {
+    for all in [true, false] {
+        let (t, u) = setup();
+        let (sys, ss) = (&t.state.sys, &t.state.sessions);
+        let a = create_device(sys, &u, "a", NOW).unwrap();
+        let b = create_device(sys, &u, "b", NOW).unwrap();
+        let on_b = session_on(&t, &u, Some(id_of(&b)));
+        break_meta_deletes(&u);
+        let (targets, cur) = if all {
+            (Targets::All, None)
+        } else {
+            (Targets::Others, current("here", Some(id_of(&a))))
+        };
+        let out = revoke(sys, ss, &u, targets, cur);
+        assert!(matches!(out.failure, Some(RevokeFailure::Meta(_))));
+        assert!(resume_device(&t.state, &b, NOW + 1).is_err());
+        assert!(!live(&t, &on_b));
+        assert_eq!(resume_device(&t.state, &a, NOW + 1).is_err(), all);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

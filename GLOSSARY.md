@@ -28,4 +28,4 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 
 **Remembered device**: a browser that can resume a session without a password. It is a system-db token row (what grants access) plus a metadata row in the user's db. The system row is revoked first.
 
-**Device revocation**: removing a remembered device and ending every session that came from it. Which sessions end, and the cookie the browser is sent, are decided by the caller today; consolidating that is architecture-review candidate 3.
+**Device revocation**: removing remembered devices and ending the sessions that depend on them, through `devices::revoke` (`src/devices.rs`). Scopes: named devices, all other devices, all devices. The system row goes first, then the metadata, then the sessions; sessions of the targeted devices end even if the storage fails, and only the acting user's own sessions can end. The session in use keeps running but loses its device link. Handlers only map the outcome to a page and a cookie.
