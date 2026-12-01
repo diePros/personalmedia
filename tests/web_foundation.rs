@@ -481,6 +481,10 @@ async fn access_log_omits_query_and_path_params() {
 
     let resp = app.get("/search?q=Steuergeheimnis", &alice).await;
     assert_eq!(resp.status(), StatusCode::OK);
+    // The list page is the one whose log line is asserted below; request it
+    // here instead of relying on another test's request landing in the buffer.
+    let resp = app.get("/documents", &alice).await;
+    assert_eq!(resp.status(), StatusCode::OK);
     app.get(&format!("/documents/{uuid}"), &alice).await;
     app.get(&format!("/static/{uuid}.css?v=Steuergeheimnis"), &alice)
         .await;
