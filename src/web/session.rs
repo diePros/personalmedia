@@ -293,9 +293,11 @@ impl SessionStore {
         self.remove_where(|s| s.user_id == user_id && s.id != keep);
     }
 
-    /// End every session that belongs to remembered device `device_id`.
-    pub fn remove_device(&self, device_id: &str) {
-        self.remove_where(|s| s.device_id.as_deref() == Some(device_id));
+    /// End every session of `user_id` that belongs to remembered device
+    /// `device_id`. Another user's sessions are never touched, whatever id
+    /// is passed.
+    pub fn remove_user_device(&self, user_id: &str, device_id: &str) {
+        self.remove_where(|s| s.user_id == user_id && s.device_id.as_deref() == Some(device_id));
     }
 
     /// Drop expired sessions. Run every minute by a background task, so keys
