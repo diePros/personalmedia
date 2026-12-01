@@ -1293,7 +1293,8 @@ async fn web_edit_sets_user_source() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn web_clear_date_blocks_detection() {
-    use personal_media::user_db::{DateSource, apply_detected_date};
+    use personal_media::document_date::{detect, set_detected};
+    use personal_media::user_db::DateSource;
     let t = TestApp::new();
     let c = t.session_for("alice");
     let id = upload_id(&t, &c, "a.bin", "application/octet-stream", b"data").await;
@@ -1316,7 +1317,14 @@ async fn web_clear_date_blocks_detection() {
     let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
     let today = time::Date::from_calendar_date(2026, time::Month::November, 17).unwrap();
     let set = u
-        .with_db(|conn| apply_detected_date(conn, &id, "Rechnungsdatum 05.10.2026", today, 5))
+        .with_db(|conn| {
+            set_detected(
+                conn,
+                &id,
+                &detect("Rechnungsdatum 05.10.2026", today).unwrap(),
+                5,
+            )
+        })
         .unwrap();
     assert!(!set);
     assert_eq!(doc_state(&t, &c, &id), (None, Some(DateSource::User)));
@@ -1361,7 +1369,7 @@ async fn document_page_shows_date_hint() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rename_without_date_change_keeps_detection_open() {
-    use personal_media::user_db::apply_detected_date;
+    use personal_media::document_date::{detect, set_detected};
     let t = TestApp::new();
     let c = t.session_for("alice");
     let id = upload_id(&t, &c, "a.bin", "application/octet-stream", b"data").await;
@@ -1378,8 +1386,13 @@ async fn rename_without_date_change_keeps_detection_open() {
     let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
     let today = time::Date::from_calendar_date(2026, time::Month::November, 17).unwrap();
     assert!(
-        u.with_db(|conn| apply_detected_date(conn, &id, "Rechnungsdatum 05.10.2026", today, 5))
-            .unwrap()
+        u.with_db(|conn| set_detected(
+            conn,
+            &id,
+            &detect("Rechnungsdatum 05.10.2026", today).unwrap(),
+            5
+        ))
+        .unwrap()
     );
 }
 

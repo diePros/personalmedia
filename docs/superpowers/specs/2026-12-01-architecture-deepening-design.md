@@ -11,7 +11,7 @@ Output of the 2026-12-01 architecture review. Vocabulary: module, interface, dep
 | 6 | Tag-scope policy into the Viewer / Principal | implemented on `refactor/tag-scope` |
 | 1 | One semantic-search pipeline for MCP and web | implemented on `refactor/meaning-search` |
 | 5 | Pull search/list orchestration out of `web/docs.rs` | implemented on `refactor/document-search` |
-| 4 | Date detection lifecycle (backfill) | not designed, independent, any time |
+| 4 | Date detection lifecycle (backfill) | implemented on `refactor/date-detection` |
 
 Order: 3, 2, then grill and build 6, 1, 5 (they depend on the real interface from 2), with 4 free-floating. Not a candidate: the upload path (`Documents::store*`) is already deep.
 
@@ -138,3 +138,16 @@ Decisions: one module for list, words and meaning; web `/documents` and `/search
 - Gone from the surfaces: the web `meaning_results`, the hand-built `search`/`list_documents` calls with `scoped` and `redact_tags` in MCP, and the meaning sort in the web handler.
 - Tests: `tests/find.rs` (7, fake model); shared helpers in `tests/common/semantic.rs`.
 - Review follow-ups: meaning ignores the paging fields and sort of the criteria (zeroed in `find`); limit and offset are range-checked; `redact_tags` takes an iterator, so no document is cloned; `row_for` derives its branch from the item; the web slot is released right after `find`; the test helper hashes the whole id. Left on purpose: MCP `semantic_search` stays on `meaning::search` (decided in Q2); the Search page loads its tag list in a second database round trip.
+
+## Candidate 4: document dates (as built)
+
+Decisions: one module, `document_date` (`src/document_date.rs`), owns the overwrite rule, the live write after extraction and the backfill; `dates.rs` stays the pure detector. The backfill is one stepper (`Backfill::step`, 25 documents per lock hold) with two drivers: `spawn_backfill` (thread holding a `Weak`, started by the web unlock hook) and `run_backfill` (to completion on the calling thread). The unlock hook moved from `ExtractQueue` to the web `UnlockHooks`, switched by `Config::date_backfill_on_unlock` (true from the environment, false in `Config::for_tests`), so tests need no polling.
+
+Behavior inventory (unchanged):
+- Written only when `document_date IS NULL` and `date_source` is NULL or `detected`; check and write are one statement; AI and user dates, legacy dates and user clears are never overwritten; a detected date is not replaced by a later detection.
+- Live path: after extraction ends `Done` with text, detect without the database lock, write under it; failure is only logged.
+- Backfill: dateless documents with OCR text (transcriptions skipped), id order, batches of 25, marker `date_backfill = v1` written with the last batch; a second run does nothing; stops (no marker) when the user is locked out and resumes at the next unlock; a read or write error is logged and stops it.
+
+Gone: `detect_date_iso`, `set_detected_date`, `apply_detected_date`, `backfill_*` in `user_db`, the duplicate backfill loops (test copy and extract thread), `wait_date_backfill`, `wait_locked`. Tests: `tests/dates_pipeline.rs` (policy, one-go and multi-batch backfill, the one real unlock wiring test that still polls the marker).
+
+Review follow-ups: the stepper takes a `Weak` and upgrades it only around the database reads and writes (a lock-out during detection ends it, as before); `on_extracted` returns nothing. Left on purpose: the config switch (an injected hook was considered, the flag is simpler), `run_backfill` used only by tests, an already-done index still rewrites the marker on each unlock (as before), `wait_locked` replaced by a plain assert (the hook is off in tests).

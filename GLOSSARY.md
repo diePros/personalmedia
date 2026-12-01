@@ -37,3 +37,8 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 **Embedder**: what the pipeline needs from the model (available? embed a query). The real model is `embed::Engine`; tests use a fake.
 
 **Find**: getting documents for a viewer as a list, a word search or a meaning search, paged and sorted (`find::find`, `src/find.rs`). It applies the viewer's scope and redacts hidden tag names, so a surface (web page, MCP tool) cannot forget either. The web one-meaning-query-per-session rule, query length rules, rendering and notices stay in the surfaces.
+
+## Documents
+
+**Document date**: the date a document is about, with a source (`user`, `ai`, `detected`). A detected date is written only to a document with no date whose date nobody set or cleared. `document_date::set_detected` holds that rule; `on_extracted` is the write after extraction and `Backfill` the one-time pass over older documents (`src/document_date.rs`).
+
