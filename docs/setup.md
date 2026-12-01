@@ -365,7 +365,69 @@ What an update does:
 
 Funnel needs no changes when the app updates.
 
+To have the board update itself instead (ZimaOS custom install plus Watchtower), see section 9b.
+
 **Registry storage:** GitHub's free plan includes 500 MB of private package storage. The image is about 320 MB, and versions share their base layers. Each new version adds roughly the size of the app layer. If you get close to the limit, delete old versions under the repository's *Packages* page.
+
+## 9b. ZimaOS custom install with Watchtower (auto-updates)
+
+An alternative to the checkout-and-`docker compose` flow of sections 3 and 9: `deploy/zimaos-compose.yaml` is pasted into ZimaOS **App Store → Install a customized app → Docker Compose**. It runs two containers: `personal-media` (same hardening, same data folder as `docker-compose.yml`) and `personal-media-watchtower`, which pulls a new image when one is pushed under the tag the app uses. The CI workflow is unchanged: a `vX.Y.Z` tag builds and pushes `ghcr.io/diepros/personalmedia`; `latest` moves to it.
+
+What stays the same: the Tailscale app (`deploy/tailscale-funnel.yaml`, host network, Funnel to `http://127.0.0.1:8080`) is **not** touched or included. The app container also uses `network_mode: host` and binds `127.0.0.1:8080`, so Tailscale reaches it exactly as before. Port, hostnames and auth key handling are unchanged.
+
+Differences from `docker-compose.yml` (all deliberate):
+
+| | `docker-compose.yml` | `deploy/zimaos-compose.yaml` |
+|---|---|---|
+| Settings | `.env` via `env_file`/`${…}` | inline `environment:` (ZimaOS has no `.env`); edit `PM_PUBLIC_URL` before install |
+| Image | `${IMAGE_TAG:-latest}` plus a local `build:` | fixed tag in the file (`latest`), no `build:` |
+| Data | `${DATA_DIR:-/DATA/AppData/personal-media}` | literal `/DATA/AppData/personal-media` (same folder; no `$AppID`) |
+| Extra | none | `watchtower.enable` label, `x-casaos` block, Watchtower service |
+
+Everything else (container name, user, read-only root, `cap_drop`, `no-new-privileges`, `mem_limit`, `pids_limit`, log options, tmpfs) is identical.
+
+### One-time preparation (private image)
+
+1. Create the classic token with only `read:packages` (section 9). On the board, log in into a folder you control, so the file Watchtower will read exists: `DOCKER_CONFIG=/DATA/.docker docker login ghcr.io -u <github-user>` (token pasted at the prompt; never write it into a compose file). Check that `/DATA/.docker/config.json` has an `auths."ghcr.io"` entry with an `auth` value. If it only lists `credsStore`/`credHelpers`, Watchtower cannot use it: write the file by hand as described in Watchtower's "Private Registries" docs.
+2. Pull the image once as the same user, so ZimaOS finds it locally and does not need credentials during install: `DOCKER_CONFIG=/DATA/.docker docker pull ghcr.io/diepros/personalmedia:latest`. (Whether the ZimaOS installer pulls with its own credentials is unverified; if the install fails with "unauthorized", this step is the workaround.)
+3. If you make the GitHub package public instead (package settings → visibility), steps 1 and 2 and the `/config.json` volume line are unnecessary: delete that line.
+
+### Migration from the current setup (same data, nothing copied)
+
+The data is the host folder `/DATA/AppData/personal-media` (default `DATA_DIR`). It holds `system.db`, `users/<id>/…` (encrypted documents, per-user databases) and `models/`. The new compose bind-mounts that same folder, so nothing needs to be moved.
+
+1. **Note the current settings**: `PM_PUBLIC_URL` etc. from `.env` (`cat .env`), and the current tag (`docker inspect personal-media --format '{{.Config.Image}}'`). If `DATA_DIR` in `.env` is not the default, replace the volume path in `zimaos-compose.yaml` with it.
+2. **Stop the app**: `docker compose -f <checkout>/docker-compose.yml stop` (so the databases are quiescent).
+3. **Back up**: `cp -a /DATA/AppData/personal-media /DATA/personal-media-backup-$(date +%F)` (needs free space; keep it outside the data folder). Check `ls -ln` still shows uid/gid 10001 on the original.
+4. **Remove the old container, keep the data**: `docker compose -f <checkout>/docker-compose.yml down` (no `-v`; the data is a bind mount and stays). The container name `personal-media` must be free for the new install.
+5. **Install**: paste the edited `deploy/zimaos-compose.yaml` into *Install a customized app*. Do not run the old and the new project at the same time.
+6. **Verify** with the checklist below.
+7. **Rollback** if anything is wrong: uninstall the custom app in ZimaOS (this does not delete `/DATA/AppData/personal-media`), then `docker compose -f <checkout>/docker-compose.yml up -d`. Only if the data was damaged: stop everything and `cp -a` the backup folder back over it, keeping uid/gid 10001. Delete the backup once the new setup has run fine for a while (it contains all user data, encrypted).
+
+### Verification checklist
+
+- [ ] `docker ps` shows `personal-media` as `healthy` and `personal-media-watchtower` as running.
+- [ ] `docker inspect personal-media --format '{{.HostConfig.NetworkMode}} {{.Config.User}} {{.HostConfig.ReadonlyRootfs}}'` prints `host 10001:10001 true`.
+- [ ] `curl -sI http://127.0.0.1:8080/login` answers 200 on the board.
+- [ ] `docker exec tailscale tailscale funnel status` still lists the Funnel URL, and the login page opens over it from a phone on mobile data.
+- [ ] You can log in with an existing account and open an old document (the data carried over).
+- [ ] `docker exec personal-media sh -c 'ls /data'` shows `system.db` and `users`; `ls /data/tmp` is empty when idle.
+- [ ] `docker logs personal-media-watchtower` shows no "unauthorized" or "Cannot connect to the Docker daemon" error after the first poll (it logs the scan; use a short `WATCHTOWER_POLL_INTERVAL` temporarily or `docker restart` it to trigger one).
+
+### How Watchtower is scoped
+
+- `WATCHTOWER_LABEL_ENABLE=true`: only containers with `com.centurylinklabs.watchtower.enable=true` are updated. That is only `personal-media`; Tailscale and every other app on the board are left alone.
+- `WATCHTOWER_POLL_INTERVAL=21600` (6 hours) and `WATCHTOWER_CLEANUP=true` (old images are deleted after an update).
+- It compares the digest of the tag in the compose file (`latest`) and recreates the container with the same settings (data folder, read-only root, tmpfs, limits).
+- The image is `nickfedor/watchtower`: `containrrr/watchtower` is archived and breaks against newer Docker daemons.
+
+### Trade-offs and bad releases
+
+- **Docker socket.** Watchtower needs `/var/run/docker.sock`, which is root-equivalent on the board. This weakens the isolation compared with section 9, where nothing has that access.
+- **Unattended updates of a service with encrypted user data.** CI runs the test suite before it publishes an image, but a bad release can still ship. Watchtower does not roll back; a failing container just restarts (`restart: unless-stopped`) or reports unhealthy. Database migrations run automatically on start, so an older image may not be able to open data already migrated by a newer one. Therefore: take a backup (section 8) before cutting a release you push, and for a risky release publish it under a new minor tag while the board follows a pinned one.
+- **Pin or roll back.** Edit the image line of the app in ZimaOS (custom app settings) to `:1.6.4` (frozen: Watchtower never changes it) or `:1.6` (patch releases only), and re-apply. To roll back after a bad update: pin the last good version tag the same way, and if the new version migrated the data, restore the pre-update backup too. Tags `X.Y.Z` stay in GHCR until you delete them.
+- **Stop auto-updates temporarily**: `docker stop personal-media-watchtower`.
+- **Downtime.** An update restarts the app; browsers without a remembered device are logged out once (section 9).
 
 ## 10. Custom domain options (later)
 
