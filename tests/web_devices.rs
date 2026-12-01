@@ -872,3 +872,123 @@ async fn disabling_a_user_revokes_devices_for_good() {
     assert_eq!(resp.status(), 303);
     assert!(!resumes(&app, &token).await);
 }
+
+// ---------------------------------------------------------------------------
+// Revoke failure policy: whatever the storage does, the targeted devices'
+// sessions end. The system `tokens` table is made to refuse deletes, like a
+// failing disk would.
+// ---------------------------------------------------------------------------
+
+fn break_system_token_deletes(app: &TestApp) {
+    let conn = rusqlite::Connection::open(
+        app.dir.path().join(personal_media::system_db::SYSTEM_DB_FILE),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_token_delete BEFORE DELETE ON tokens \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_revoke_still_ends_the_devices_sessions() {
+    let (app, token_a) = setup().await;
+    let resp_a = login(&app, true).await;
+    let token_a = device_of(&resp_a).unwrap_or(token_a);
+    let client_a = client_from_response(&resp_a);
+    let resp_b = login(&app, true).await;
+    let (client_b, _) = settings_client(&app, &resp_b).await;
+    assert_eq!(session_status(&app, &client_a).await.0, 200);
+
+    break_system_token_deletes(&app);
+    let id_a = device_id_of_token(&token_a);
+    let resp = app
+        .post_form(&format!("/settings/devices/{id_a}/revoke"), &[], &client_b)
+        .await;
+    assert_eq!(resp.status(), 500);
+    assert_eq!(
+        session_status(&app, &client_a).await,
+        (303, "/login".to_owned()),
+        "its session ends although the row could not be deleted"
+    );
+    assert_eq!(session_status(&app, &client_b).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_sign_out_of_others_still_ends_other_sessions() {
+    let (app, _) = setup().await;
+    let resp_a = login(&app, true).await;
+    let client_a = client_from_response(&resp_a);
+    let resp_c = login(&app, false).await;
+    let client_c = client_from_response(&resp_c);
+    let resp_b = login(&app, true).await;
+    let (client_b, _) = settings_client(&app, &resp_b).await;
+
+    break_system_token_deletes(&app);
+    let resp = app
+        .post_form("/settings/devices/revoke-others", &[], &client_b)
+        .await;
+    assert_eq!(resp.status(), 500);
+    for c in [&client_a, &client_c] {
+        assert_eq!(session_status(&app, c).await, (303, "/login".to_owned()));
+    }
+    assert_eq!(session_status(&app, &client_b).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_revoke_after_password_change_still_ends_other_sessions() {
+    let (app, _) = setup().await;
+    let resp_a = login(&app, true).await;
+    let client_a = client_from_response(&resp_a);
+    let resp_b = login(&app, true).await;
+    let (client_b, _) = settings_client(&app, &resp_b).await;
+
+    break_system_token_deletes(&app);
+    let resp = app
+        .post_form(
+            "/settings/password",
+            &[
+                ("current", PASSWORD),
+                ("new", "a different passphrase"),
+                ("new_confirm", "a different passphrase"),
+            ],
+            &client_b,
+        )
+        .await;
+    assert_eq!(resp.status(), 500);
+    assert_eq!(
+        session_status(&app, &client_a).await,
+        (303, "/login".to_owned())
+    );
+    assert_eq!(session_status(&app, &client_b).await.0, 200);
+}
+
+/// Logout presents the session's device and the cookie's device; when the
+/// revoke fails, the sessions of both devices still end.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_revoke_on_logout_still_ends_the_devices_sessions() {
+    let (app, _) = setup().await;
+    let resp_a = login(&app, true).await;
+    let (client_a, _) = settings_client(&app, &resp_a).await;
+    let resp_b = login(&app, true).await;
+    let token_b = device_of(&resp_b).unwrap();
+    let client_b = client_from_response(&resp_b);
+    assert_eq!(session_status(&app, &client_b).await.0, 200);
+
+    break_system_token_deletes(&app);
+    // Browser A logs out while its device cookie names device B.
+    let cookies = format!(
+        "__Host-pm_session={}; {}",
+        client_a.cookie,
+        device_cookie_header(&token_b)
+    );
+    let form = format!("csrf={}", client_a.csrf);
+    let resp = send(&app, Method::POST, "/logout", &cookies, Some(&form)).await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(
+        session_status(&app, &client_b).await,
+        (303, "/login".to_owned()),
+        "device B's session ends although its row could not be deleted"
+    );
+}
