@@ -304,9 +304,22 @@ async fn scan_upload(
             if !notes.is_empty()
                 && let crate::documents::StoreOutcome::Stored { id } = &outcome
             {
-                let (docs, u, id) = (state.docs.clone(), unlocked.clone(), id.clone());
-                let saved =
-                    tokio::task::spawn_blocking(move || docs.set_notes(&u, &id, &notes, ts)).await;
+                let (u, id) = (unlocked.clone(), id.clone());
+                let saved = tokio::task::spawn_blocking(move || {
+                    u.with_db(|c| {
+                        crate::documents::edit_document(
+                            c,
+                            &crate::user_db::Viewer::unrestricted(),
+                            &id,
+                            &crate::documents::Edit {
+                                notes: Some(&notes),
+                                ..Default::default()
+                            },
+                            ts,
+                        )
+                    })
+                })
+                .await;
                 if !matches!(saved, Ok(Ok(()))) {
                     tracing::warn!("could not save the notes of a scan");
                     notes_saved = false;

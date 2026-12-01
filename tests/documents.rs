@@ -6,11 +6,12 @@ use bytes::Bytes;
 use personal_media::accounts::Accounts;
 use personal_media::config::Config;
 use personal_media::documents::{
-    DocError, Documents, Enqueue, OnDuplicate, StoreOutcome, UploadMeta, blob_path,
+    DocError, Documents, Edit, Enqueue, OnDuplicate, StoreOutcome, UploadMeta, blob_path,
+    edit_document,
 };
 use personal_media::keyring::{Keyring, OnUnlock, Unlocked, user_dir};
 use personal_media::system_db::{Role, SYSTEM_DB_FILE, SystemDb};
-use personal_media::user_db::{TextStatus, get_document};
+use personal_media::user_db::{DateSource, TextStatus, Viewer, get_document};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -286,14 +287,17 @@ async fn delete_removes_blob_and_row() {
             .await
             .unwrap(),
     );
-    e.docs.delete(&e.u, &id).unwrap();
+    e.docs.delete(&e.u, &Viewer::web(), &id).unwrap();
     assert!(!blob_path(e.dir.path(), &e.u.user_id, &id).exists());
     assert!(e.u.with_db(|c| get_document(c, &id)).unwrap().is_none());
     assert!(matches!(
         e.docs.open_plaintext(&e.u, &id),
         Err(DocError::NotFound)
     ));
-    assert!(matches!(e.docs.delete(&e.u, &id), Err(DocError::NotFound)));
+    assert!(matches!(
+        e.docs.delete(&e.u, &Viewer::web(), &id),
+        Err(DocError::NotFound)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,13 +328,32 @@ async fn invalid_date_rejected() {
             .unwrap(),
     );
     assert!(matches!(
-        e.docs
-            .update(&e.u, &id, None, Some(Some("2023-02-29")), None, NOW),
+        e.u.with_db(|c| edit_document(
+            c,
+            &Viewer::web(),
+            &id,
+            &Edit {
+                date: Some(Some("2023-02-29")),
+                ..user_edit()
+            },
+            NOW
+        )),
         Err(DocError::InvalidDate)
     ));
-    e.docs
-        .update(&e.u, &id, Some("T"), Some(None), None, NOW + 1)
-        .unwrap();
+    e.u.with_db(|c| {
+        edit_document(
+            c,
+            &Viewer::web(),
+            &id,
+            &Edit {
+                title: Some("T"),
+                date: Some(None),
+                ..user_edit()
+            },
+            NOW + 1,
+        )
+    })
+    .unwrap();
     let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
     assert_eq!(doc.title, "T");
     assert_eq!(doc.document_date, None);
@@ -352,7 +375,7 @@ async fn retry_extraction_sets_pending_and_enqueues() {
             .await
             .unwrap(),
     );
-    e.docs.retry_extraction(&e.u, &id).unwrap();
+    e.docs.retry_extraction(&e.u, &Viewer::web(), &id).unwrap();
     let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
     assert_eq!(doc.text_status, TextStatus::Pending);
     assert_eq!(e.rec.0.lock().unwrap().len(), 1);
@@ -515,4 +538,221 @@ async fn duplicate_check_ignores_documents_hidden_from_the_caller() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// An edit that changes nothing, as the user: struct-update it.
+fn user_edit<'a>() -> Edit<'a> {
+    Edit {
+        title: None,
+        date: None,
+        tags: None,
+        notes: None,
+        date_source: DateSource::User,
+    }
+}
+
+async fn one_doc(e: &Env, tags: &[&str]) -> String {
+    doc_with(e, tags, b"x").await
+}
+
+async fn doc_with(e: &Env, tags: &[&str], content: &[u8]) -> String {
+    let mut m = meta("a.txt");
+    m.tags = tags.iter().map(|t| t.to_string()).collect();
+    stored_id(
+        e.docs
+            .store(&e.u, m, body(content), OnDuplicate::Keep, None, NOW)
+            .await
+            .unwrap(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_of_a_hidden_document_is_not_found() {
+    use personal_media::user_db::{Channel, Level, set_document_access};
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    e.u.with_db(|c| set_document_access(c, &id, Channel::Web, Some(Level::Off)))
+        .unwrap();
+    let r = e.u.with_db(|c| {
+        edit_document(
+            c,
+            &Viewer::web(),
+            &id,
+            &Edit {
+                title: Some("x"),
+                ..user_edit()
+            },
+            NOW,
+        )
+    });
+    assert!(matches!(r, Err(DocError::NotFound)));
+    let r =
+        e.u.with_db(|c| edit_document(c, &Viewer::web(), "no-such-id", &user_edit(), NOW));
+    assert!(matches!(r, Err(DocError::NotFound)));
+    let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
+    assert_ne!(doc.title, "x");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_records_who_changed_the_date() {
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    for (source, want) in [(DateSource::Ai, "ai"), (DateSource::User, "user")] {
+        e.u.with_db(|c| {
+            edit_document(
+                c,
+                &Viewer::web(),
+                &id,
+                &Edit {
+                    date: Some(Some(if want == "ai" {
+                        "2024-01-02"
+                    } else {
+                        "2024-01-03"
+                    })),
+                    date_source: source,
+                    ..user_edit()
+                },
+                NOW,
+            )
+        })
+        .unwrap();
+        let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
+        assert_eq!(doc.date_source.map(|s| s.as_str()), Some(want));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_enforces_the_text_limits() {
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    let long_notes = "n".repeat(personal_media::user_db::NOTES_MAX_CHARS + 1);
+    let r = e.u.with_db(|c| {
+        edit_document(
+            c,
+            &Viewer::web(),
+            &id,
+            &Edit {
+                notes: Some(&long_notes),
+                ..user_edit()
+            },
+            NOW,
+        )
+    });
+    assert!(matches!(r, Err(DocError::NotesTooLong)));
+    let long_title = "t".repeat(400);
+    let r = e.u.with_db(|c| {
+        edit_document(
+            c,
+            &Viewer::web(),
+            &id,
+            &Edit {
+                title: Some(&long_title),
+                ..user_edit()
+            },
+            NOW,
+        )
+    });
+    assert!(matches!(r, Err(DocError::InvalidInput(_))));
+}
+
+/// A viewer with a tag allow-list keeps at least one allowed tag, and the tags
+/// it cannot see stay on the document.
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_by_a_tag_scoped_viewer_keeps_allowed_and_hidden_tags() {
+    use personal_media::user_db::{Level, tag_ids};
+    let e = env(1_000_000);
+    let id = one_doc(&e, &["work", "secret"]).await;
+    let allow = e.u.with_db(|c| tag_ids(c, &["work".to_owned()])).unwrap();
+    let viewer = Viewer::mcp(Level::Full, Some(allow));
+    let edit = |tags: &[String]| {
+        e.u.with_db(|c| {
+            edit_document(
+                c,
+                &viewer,
+                &id,
+                &Edit {
+                    tags: Some(tags),
+                    date_source: DateSource::Ai,
+                    ..user_edit()
+                },
+                NOW,
+            )
+        })
+    };
+    // No allowed tag left: refused, nothing changes.
+    assert!(matches!(
+        edit(&["other".to_owned()]),
+        Err(DocError::TagNotAllowed)
+    ));
+    // Allowed tag kept: the hidden "secret" stays.
+    edit(&["work".to_owned(), "extra".to_owned()]).unwrap();
+    let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
+    let mut tags = doc.tags.clone();
+    tags.sort();
+    assert_eq!(tags, ["extra", "secret", "work"]);
+    // A tag-scoped viewer cannot edit a document without an allowed tag.
+    let other = doc_with(&e, &["private"], b"y").await;
+    let r = e.u.with_db(|c| {
+        edit_document(
+            c,
+            &viewer,
+            &other,
+            &Edit {
+                title: Some("x"),
+                ..user_edit()
+            },
+            NOW,
+        )
+    });
+    assert!(matches!(r, Err(DocError::NotFound)));
+}
+
+/// A viewer who may not see a document cannot delete it, and nothing is
+/// removed: not the row, not the blob.
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_and_retry_of_a_hidden_document_are_not_found() {
+    use personal_media::user_db::{Channel, Level, set_document_access};
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    e.u.with_db(|c| set_document_access(c, &id, Channel::Web, Some(Level::Off)))
+        .unwrap();
+    assert!(matches!(
+        e.docs.delete(&e.u, &Viewer::web(), &id),
+        Err(DocError::NotFound)
+    ));
+    assert!(matches!(
+        e.docs.retry_extraction(&e.u, &Viewer::web(), &id),
+        Err(DocError::NotFound)
+    ));
+    assert!(blob_path(e.dir.path(), &e.u.user_id, &id).is_file());
+    assert!(e.u.with_db(|c| get_document(c, &id)).unwrap().is_some());
+}
+
+/// The owner can act on a document the system just stored even when the web
+/// default hides every document (a scan's notes, for example).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_unrestricted_viewer_edits_a_document_the_web_cannot_see() {
+    use personal_media::user_db::{Channel, Level, set_document_access};
+    let e = env(1_000_000);
+    let id = one_doc(&e, &[]).await;
+    e.u.with_db(|c| set_document_access(c, &id, Channel::Web, Some(Level::Off)))
+        .unwrap();
+    let notes = |v: &Viewer| {
+        e.u.with_db(|c| {
+            edit_document(
+                c,
+                v,
+                &id,
+                &Edit {
+                    notes: Some("scanned at home"),
+                    ..user_edit()
+                },
+                NOW,
+            )
+        })
+    };
+    assert!(matches!(notes(&Viewer::web()), Err(DocError::NotFound)));
+    notes(&Viewer::unrestricted()).unwrap();
+    let doc = e.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
+    assert_eq!(doc.notes, "scanned at home");
 }

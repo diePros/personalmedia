@@ -14,7 +14,7 @@ use personal_media::documents::{DocError, OnDuplicate, StoreOutcome, UploadMeta}
 use personal_media::keyring::{Unlocked, user_dir};
 use personal_media::system_db::{QuotaSetting, SCHEMA_V1, SYSTEM_DB_FILE, SystemDb};
 use personal_media::tokens::create_token;
-use personal_media::user_db::{Access, Content, TokenScope};
+use personal_media::user_db::{Access, Content, TokenScope, Viewer};
 use serde_json::{Value, json};
 
 const GIB: u64 = 1 << 30;
@@ -371,7 +371,7 @@ async fn lowering_quota_blocks_uploads_only() {
     )
     .unwrap();
     assert_eq!(out.len(), 20 * 1024);
-    t.state.docs.delete(&u, &doc).unwrap();
+    t.state.docs.delete(&u, &Viewer::web(), &doc).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -487,7 +487,7 @@ async fn delete_frees_quota_immediately() {
     };
     let during = t.state.quotas.usage(&id).await;
     assert!(during >= before + 30 * 1024, "{before} {during}");
-    t.state.docs.delete(&u, &doc).unwrap();
+    t.state.docs.delete(&u, &Viewer::web(), &doc).unwrap();
     let after = t.state.quotas.usage(&id).await;
     assert!(after < during - 29 * 1024, "{during} {after}");
     // The freed space is usable at once.

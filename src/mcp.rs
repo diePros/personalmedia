@@ -40,8 +40,7 @@ use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
 use crate::keyring::Unlocked;
 use crate::tokens::{AuthFail, Principal, authenticate, parse_bearer};
 use crate::user_db::{
-    DateSource, Document, Level, effective_level, get_document, get_document_text, list_documents,
-    list_tags_visible, search, update_document_meta_sourced,
+    DateSource, Document, Level, get_document_text, list_documents, list_tags_visible, search,
 };
 use crate::web::AppState;
 use crate::web::ratelimit::{client_ip, mcp_ip_key, too_many_requests};
@@ -764,19 +763,7 @@ fn visible_doc(
     p: &Principal,
     id: &str,
 ) -> anyhow::Result<Option<(Document, Level)>> {
-    let Some(doc) = get_document(c, id)? else {
-        return Ok(None);
-    };
-    let level = effective_level(c, id, crate::user_db::Channel::Mcp, p.cap())?;
-    if level == Level::Off {
-        return Ok(None);
-    }
-    if let Some(allowed) = p.allowed_tag_names(c)?
-        && !doc.tags.iter().any(|t| allowed.contains(t))
-    {
-        return Ok(None);
-    }
-    Ok(Some((doc, level)))
+    Ok(p.viewer().document(c, id)?.map(|s| (s.doc, s.level)))
 }
 
 async fn get_doc(p: &Principal, a: IdArgs) -> Result<Value, String> {
@@ -893,58 +880,39 @@ fn doc_err(e: DocError) -> ToolError {
         DocError::NotFound => NOT_FOUND.into(),
         DocError::InvalidDate => "invalid date (use YYYY-MM-DD)".into(),
         DocError::InvalidInput(msg) => return ToolError::Params(msg),
+        DocError::NotesTooLong => format!(
+            "notes too long (at most {} characters)",
+            crate::user_db::NOTES_MAX_CHARS
+        ),
+        DocError::TagNotAllowed => "tags must include an allowed tag".into(),
         DocError::Internal(e) => internal(e),
     })
 }
 
 async fn update_document(p: &Principal, a: UpdateArgs) -> Result<Value, ToolError> {
-    let p2 = p.clone();
-    let id = a.id.clone();
+    let (viewer, id) = (p.viewer(), a.id.clone());
     let date = a.date.map(|d| d.trim().to_owned());
     // Visibility, the tag rule and the write happen on one connection lock,
     // inside one blocking task.
-    let verdict = blocking(&p.unlocked, move |c| {
-        let Some((doc, _)) = visible_doc(c, &p2, &id)? else {
-            return Ok(Err(ToolError::Tool(NOT_FOUND.to_owned())));
-        };
-        if let Err(e) = validate_meta(a.title.as_deref(), None, a.tags.as_deref().unwrap_or(&[])) {
-            return Ok(Err(invalid_input(e)));
-        }
-        let mut tags = a.tags;
-        if let (Some(tags), Some(allowed)) = (tags.as_mut(), p2.allowed_tag_names(c)?) {
-            if !tags.iter().any(|t| allowed.iter().any(|x| x == t.trim())) {
-                return Ok(Err(ToolError::Tool(
-                    "tags must include an allowed tag".to_owned(),
-                )));
-            }
-            // Tags the token cannot see stay on the document.
-            for hidden in doc.tags.iter().filter(|t| !allowed.contains(t)) {
-                if !tags.iter().any(|t| t.trim() == hidden) {
-                    tags.push(hidden.clone());
-                }
-            }
-        }
+    blocking(&p.unlocked, move |c| {
         let date = date.as_deref().map(|d| (!d.is_empty()).then_some(d));
-        if let Some(Some(d)) = date
-            && let Err(e) = crate::documents::validate_date(d)
-        {
-            return Ok(Err(doc_err(e)));
-        }
-        update_document_meta_sourced(
+        Ok(crate::documents::edit_document(
             c,
+            &viewer,
             &id,
-            a.title.as_deref(),
-            date,
-            tags.as_deref(),
-            None,
-            DateSource::Ai,
+            &crate::documents::Edit {
+                title: a.title.as_deref(),
+                date,
+                tags: a.tags.as_deref(),
+                date_source: DateSource::Ai,
+                ..Default::default()
+            },
             now(),
-        )?;
-        Ok(Ok(()))
+        ))
     })
     .await
-    .map_err(ToolError::Tool)?;
-    verdict?;
+    .map_err(ToolError::Tool)?
+    .map_err(doc_err)?;
     Ok(json!({"id": a.id, "updated": true}))
 }
 
@@ -1011,18 +979,27 @@ struct NotesArgs {
 }
 
 /// The document, if this token may read it at the full level (and may use
-/// `what` at all). Off or tag-hidden documents are "not found".
-async fn full_doc(p: &Principal, id: &str, denied: &'static str) -> Result<Document, String> {
+/// `what` at all). Off or tag-hidden documents are "not found". On the open
+/// connection, so a caller can write under the same lock.
+fn full_doc_on(
+    c: &Connection,
+    p: &Principal,
+    id: &str,
+    denied: &'static str,
+) -> anyhow::Result<Result<Document, String>> {
     if p.cap() != Level::Full {
-        return Err(denied.into());
+        return Ok(Err(denied.into()));
     }
-    let (p2, id) = (p.clone(), id.to_owned());
-    let found = blocking(&p.unlocked, move |c| visible_doc(c, &p2, &id)).await?;
-    match found {
+    Ok(match visible_doc(c, p, id)? {
         None => Err(NOT_FOUND.into()),
         Some((_, level)) if level != Level::Full => Err(denied.into()),
         Some((doc, _)) => Ok(doc),
-    }
+    })
+}
+
+async fn full_doc(p: &Principal, id: &str, denied: &'static str) -> Result<Document, String> {
+    let (p2, id) = (p.clone(), id.to_owned());
+    blocking(&p.unlocked, move |c| full_doc_on(c, &p2, &id, denied)).await?
 }
 
 fn image_mime(mime: &str) -> Option<&'static str> {
@@ -1137,21 +1114,26 @@ async fn set_transcription(
             "text too long (at most {TRANSCRIPTION_MAX_CHARS} characters)"
         )));
     }
-    let doc = full_doc(p, &a.id, DENIED).await?;
-    let id = doc.id.clone();
-    let text = a.text;
-    let chars = blocking(&p.unlocked, move |c| {
-        let full = match (append, get_document_text(c, &id)?) {
+    let (p2, id, text) = (p.clone(), a.id.clone(), a.text);
+    // The visibility check and the write happen on one connection lock.
+    let (doc_id, chars) = blocking(&p.unlocked, move |c| {
+        let doc = match full_doc_on(c, &p2, &id, DENIED)? {
+            Ok(doc) => doc,
+            Err(msg) => return Ok(Err(msg)),
+        };
+        let full = match (append, get_document_text(c, &doc.id)?) {
             (true, Some(old)) if !old.trim().is_empty() => format!("{old}\n\n{text}"),
             _ => text,
         };
         let chars = full.chars().count();
         if chars <= TRANSCRIPTION_MAX_CHARS {
-            crate::user_db::set_transcription(c, &id, &full, now())?;
+            crate::user_db::set_transcription(c, &doc.id, &full, now())?;
         }
-        Ok(chars)
+        Ok(Ok((doc.id, chars)))
     })
-    .await?;
+    .await
+    .map_err(ToolError::Tool)?
+    .map_err(ToolError::Tool)?;
     if chars > TRANSCRIPTION_MAX_CHARS {
         return Err(ToolError::Tool(format!(
             "text too long (at most {TRANSCRIPTION_MAX_CHARS} characters)"
@@ -1159,30 +1141,29 @@ async fn set_transcription(
     }
     // The old text's vectors are gone; queue the new text (when semantic
     // indexing is allowed for this document).
-    let (queue, u, id) = (state.queue.clone(), p.unlocked.clone(), doc.id.clone());
+    let (queue, u, id) = (state.queue.clone(), p.unlocked.clone(), doc_id.clone());
     let _ = tokio::task::spawn_blocking(move || queue.enqueue_embed_if_needed(&u, &id)).await;
-    Ok(json!({"id": doc.id, "text_source": "transcription", "characters": chars}))
+    Ok(json!({"id": doc_id, "text_source": "transcription", "characters": chars}))
 }
 
 async fn set_notes(p: &Principal, a: NotesArgs) -> Result<Value, ToolError> {
     let notes = a.notes.trim().to_owned();
-    if notes.chars().count() > crate::user_db::NOTES_MAX_CHARS {
-        return Err(ToolError::Tool(format!(
-            "notes too long (at most {} characters)",
-            crate::user_db::NOTES_MAX_CHARS
-        )));
-    }
-    let (p2, id) = (p.clone(), a.id.clone());
-    let done = blocking(&p.unlocked, move |c| {
-        if visible_doc(c, &p2, &id)?.is_none() {
-            return Ok(false);
-        }
-        crate::user_db::set_notes(c, &id, &notes, now())?;
-        Ok(true)
+    let (viewer, id) = (p.viewer(), a.id.clone());
+    blocking(&p.unlocked, move |c| {
+        Ok(crate::documents::edit_document(
+            c,
+            &viewer,
+            &id,
+            &crate::documents::Edit {
+                notes: Some(&notes),
+                date_source: DateSource::Ai,
+                ..Default::default()
+            },
+            now(),
+        ))
     })
-    .await?;
-    if !done {
-        return Err(ToolError::Tool(NOT_FOUND.into()));
-    }
+    .await
+    .map_err(ToolError::Tool)?
+    .map_err(doc_err)?;
     Ok(json!({"id": a.id, "updated": true}))
 }

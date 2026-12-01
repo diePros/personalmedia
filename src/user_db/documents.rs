@@ -410,6 +410,27 @@ pub fn find_by_sha256_visible(
     finish_one(conn, doc)
 }
 
+/// One document, if it is visible under `f`: its switchboard level on the
+/// channel is not off (under the cap) and it carries an allowed tag. The
+/// same rule as the list and search clauses, so a single get cannot disagree
+/// with them. `f.access == None` means no restriction.
+pub fn get_document_visible(
+    conn: &Connection,
+    id: &str,
+    f: &ListFilter,
+) -> Result<Option<Document>> {
+    let mut params: Vec<Value> = Vec::new();
+    let mut sql = format!("SELECT {} FROM documents d", doc_cols(conn));
+    access_clause(conn, f, &mut sql, &mut params)?;
+    tag_allow_condition(f, &mut sql, &mut params);
+    sql.push_str(" AND d.id = ?");
+    params.push(Value::Text(id.to_owned()));
+    let doc = conn
+        .query_row(&sql, params_from_iter(params), map_doc)
+        .optional()?;
+    finish_one(conn, doc)
+}
+
 fn finish_one(conn: &Connection, doc: Option<Document>) -> Result<Option<Document>> {
     match doc {
         Some(mut d) => {
@@ -573,42 +594,8 @@ pub fn hidden_from(conn: &Connection, channel: Channel) -> Result<Vec<Document>>
     Ok(docs)
 }
 
-pub fn update_document_meta(
-    conn: &Connection,
-    id: &str,
-    title: Option<&str>,
-    document_date: Option<Option<&str>>,
-    tags: Option<&[String]>,
-    now: i64,
-) -> Result<()> {
-    update_document_meta_notes(conn, id, title, document_date, tags, None, now)
-}
-
-/// [`update_document_meta`] plus the notes, all in one transaction. A date
-/// change (including clearing) is recorded as the user's.
-pub fn update_document_meta_notes(
-    conn: &Connection,
-    id: &str,
-    title: Option<&str>,
-    document_date: Option<Option<&str>>,
-    tags: Option<&[String]>,
-    notes: Option<&str>,
-    now: i64,
-) -> Result<()> {
-    update_document_meta_sourced(
-        conn,
-        id,
-        title,
-        document_date,
-        tags,
-        notes,
-        DateSource::User,
-        now,
-    )
-}
-
-/// [`update_document_meta_notes`] where a date change is recorded with
-/// `source`, but only when the date actually differs from the stored one: an
+/// Updates the metadata and the notes in one transaction. A date change is
+/// recorded with `source`, but only when the date actually differs from the stored one: an
 /// edit that leaves the date alone (a rename, or the form posting the same or
 /// an empty date) keeps its source, so it neither blocks detection nor turns a
 /// detected date into the user's. A real clear records `source` with a NULL

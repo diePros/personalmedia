@@ -17,8 +17,8 @@ use crate::crypto::{INFO_TOKEN, Key32, aad, fill_random, secret_kek, unwrap_key,
 use crate::keyring::Unlocked;
 use crate::system_db::{OauthTokenRow, SystemDb};
 use crate::user_db::{
-    Access, AccessFilter, Channel, Content, GrantInfo, Level, ListFilter, TokenMeta, TokenScope,
-    delete_token_meta, get_token_meta, insert_token_meta, list_tags, touch_token,
+    Access, Content, GrantInfo, Level, ListFilter, TokenMeta, TokenScope, Viewer,
+    delete_token_meta, get_token_meta, insert_token_meta, touch_token,
 };
 use crate::web::AppState;
 
@@ -109,17 +109,15 @@ impl Principal {
         self.scope.access == Access::ReadWrite
     }
 
-    /// The filter every read of this token starts from: switchboard channel
-    /// `Mcp` capped by the token, plus the tag allow-list.
+    /// Who this token looks at documents as: switchboard channel `Mcp`,
+    /// capped by the token, limited to the token's tags.
+    pub fn viewer(&self) -> Viewer {
+        Viewer::mcp(self.cap(), self.scope.tags.clone())
+    }
+
+    /// The filter every read of this token starts from.
     pub fn filter(&self) -> ListFilter {
-        ListFilter {
-            access: Some(AccessFilter {
-                channel: Channel::Mcp,
-                cap: self.cap(),
-            }),
-            tag_allow: self.scope.tags.clone(),
-            ..ListFilter::default()
-        }
+        self.viewer().filter()
     }
 
     /// Names of the allowed tags in scope order (`None` = no restriction).
@@ -127,15 +125,7 @@ impl Principal {
         &self,
         conn: &rusqlite::Connection,
     ) -> anyhow::Result<Option<Vec<String>>> {
-        let Some(ids) = &self.scope.tags else {
-            return Ok(None);
-        };
-        let all = list_tags(conn)?;
-        Ok(Some(
-            ids.iter()
-                .filter_map(|id| all.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()))
-                .collect(),
-        ))
+        self.viewer().allowed_tag_names(conn)
     }
 
     /// For a token with a tag allow-list: `tags` with the first allowed tag

@@ -38,7 +38,7 @@ use crate::user_db::documents::get_document_text;
 use crate::user_db::vectors::embed_status_words;
 use crate::user_db::vectors::{has_candidates, passage, search as vectors_search};
 use crate::user_db::{
-    AccessFilter, Channel, Document, Level, ListFilter, TextStatus, document_overrides,
+    AccessFilter, Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides,
     effective_level, get_access_defaults, get_document, list_documents, list_tags_visible, search,
     set_document_access,
 };
@@ -127,6 +127,9 @@ pub(super) fn doc_error(e: DocError) -> Response {
         DocError::NotFound => StatusCode::NOT_FOUND.into_response(),
         DocError::InvalidDate => json_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid date"),
         DocError::InvalidInput(msg) => json_error(StatusCode::UNPROCESSABLE_ENTITY, msg),
+        e @ (DocError::NotesTooLong | DocError::TagNotAllowed) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())
+        }
         DocError::Internal(e) => internal(e),
     }
 }
@@ -205,11 +208,10 @@ async fn visible(
 ) -> Result<Option<(Document, Level)>, Response> {
     let id = id.to_owned();
     let found = db(u, move |c| -> anyhow::Result<Option<(Document, Level)>> {
-        let Some(doc) = get_document(c, &id)? else {
+        let Some(seen) = Viewer::web().document(c, &id)? else {
             return Ok(None);
         };
-        let level = web_level(c, &id)?;
-        Ok((level >= min && level > Level::Off).then_some((doc, level)))
+        Ok((seen.level >= min).then_some((seen.doc, seen.level)))
     })
     .await?
     .map_err(internal)?;
@@ -1360,40 +1362,40 @@ struct EditForm {
 }
 
 async fn edit(
-    State(state): State<AppState>,
     CurrentUser(session): CurrentUser,
     Path(id): Path<String>,
     headers: HeaderMap,
     CsrfForm(form): CsrfForm<EditForm>,
 ) -> Response {
-    match visible(&session.unlocked, &id, Level::Metadata).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(r) => return r,
-    }
     let title = form.title.trim().to_owned();
     let date = form.date.trim().to_owned();
     let tags = parse_tags(&form.tags);
     let notes = form.notes.trim().to_owned();
-    if notes.chars().count() > crate::user_db::NOTES_MAX_CHARS {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, "Notes are too long");
-    }
-    let (docs, u, doc_id) = (state.docs.clone(), session.unlocked.clone(), id.clone());
+    let (u, doc_id) = (session.unlocked.clone(), id.clone());
     let result = tokio::task::spawn_blocking(move || {
-        docs.update_with_notes(
-            &u,
-            &doc_id,
-            (!title.is_empty()).then_some(title.as_str()),
-            Some((!date.is_empty()).then_some(date.as_str())),
-            Some(&tags),
-            &notes,
-            now(),
-        )
+        u.with_db(|c| {
+            crate::documents::edit_document(
+                c,
+                &Viewer::web(),
+                &doc_id,
+                &crate::documents::Edit {
+                    title: (!title.is_empty()).then_some(title.as_str()),
+                    date: Some((!date.is_empty()).then_some(date.as_str())),
+                    tags: Some(&tags),
+                    notes: Some(&notes),
+                    ..Default::default()
+                },
+                now(),
+            )
+        })
     })
     .await;
     match result {
         Ok(Ok(())) => redirect_to(&headers, &format!("/documents/{id}")),
         Ok(Err(DocError::InvalidDate)) => err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid date"),
+        Ok(Err(DocError::NotesTooLong)) => {
+            err(StatusCode::UNPROCESSABLE_ENTITY, "Notes are too long")
+        }
         Ok(Err(e)) => doc_error(e),
         Err(e) => internal(e),
     }
@@ -1423,7 +1425,7 @@ async fn delete(
         );
     }
     let (docs, u) = (state.docs.clone(), session.unlocked.clone());
-    match tokio::task::spawn_blocking(move || docs.delete(&u, &id)).await {
+    match tokio::task::spawn_blocking(move || docs.delete(&u, &Viewer::web(), &id)).await {
         Ok(Ok(())) => redirect_to(&headers, "/documents"),
         Ok(Err(e)) => doc_error(e),
         Err(e) => internal(e),
@@ -1446,7 +1448,9 @@ async fn retry(
         return err(StatusCode::CONFLICT, "Extraction has not failed");
     }
     let (docs, u, doc_id) = (state.docs.clone(), session.unlocked.clone(), id.clone());
-    match tokio::task::spawn_blocking(move || docs.retry_extraction(&u, &doc_id)).await {
+    match tokio::task::spawn_blocking(move || docs.retry_extraction(&u, &Viewer::web(), &doc_id))
+        .await
+    {
         Ok(Ok(())) => redirect_to(&headers, &format!("/documents/{id}")),
         Ok(Err(e)) => doc_error(e),
         Err(e) => internal(e),

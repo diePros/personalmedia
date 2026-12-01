@@ -20,7 +20,7 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 
 **Tag allow-list**: an optional restriction on a token so it sees and writes only documents carrying allowed tags.
 
-**Viewer** _(planned, not yet in code)_: who is looking at a document: a channel, a cap and an optional tag allow-list. The web session is `Viewer(Web, Full, no tags)`; an MCP token's Viewer is built from its Principal. A document the Viewer may not see is hidden, which callers treat as not found. See `docs/superpowers/specs/2026-12-01-architecture-deepening-design.md`.
+**Viewer**: who is looking at a document: a channel, a cap and an optional tag allow-list (`src/user_db/viewer.rs`). The web session is `Viewer::web()`; an MCP token's Viewer comes from its Principal. A document the Viewer may not see is hidden, which callers treat as not found. `Viewer::unrestricted()` is the owner acting on a document the system itself just stored (a scan's notes): no switchboard rule applies. See `docs/superpowers/specs/2026-12-01-architecture-deepening-design.md`.
 
 ## Devices and sessions
 
