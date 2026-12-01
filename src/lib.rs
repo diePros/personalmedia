@@ -10,6 +10,7 @@ pub mod extract;
 pub mod harden;
 pub mod keyring;
 pub mod mcp;
+pub mod meaning;
 pub mod oauth;
 pub mod pdf;
 pub mod quota;

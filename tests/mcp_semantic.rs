@@ -262,6 +262,10 @@ async fn semantic_search_finds_cross_language_match() {
     }
 }
 
+/// End to end with the real model: the MCP adapter hands the pipeline the
+/// token's own view, so hidden and below-full documents stay out and
+/// metadata-only tokens cannot use the tool. (The rules themselves are
+/// tested in `tests/meaning.rs`.)
 #[tokio::test(flavor = "multi_thread")]
 async fn semantic_search_ignores_non_full_documents_and_tokens() {
     let Some(m) = models_dir() else {
@@ -574,22 +578,4 @@ async fn slow_download_does_not_block_search_or_web() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert!(!engine.is_available());
     assert_eq!(server.hits(), 1, "the download must still be the first one");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn semantic_search_without_candidates_does_not_load_the_model() {
-    let Some(m) = models_dir() else {
-        eprintln!("SKIP semantic_search_without_candidates_does_not_load_the_model: no model");
-        return;
-    };
-    let f = Fx::new(Some(m));
-    let tok = f.token(Content::FullText, None);
-    // Nothing is indexed at all.
-    let (err, v) = f.call(&tok, json!({"query": "anything"})).await;
-    assert!(!err, "{v}");
-    assert_eq!(v, json!([]));
-    assert!(
-        !f.t.state.engine.is_loaded(),
-        "a search that cannot match must not load the model"
-    );
 }

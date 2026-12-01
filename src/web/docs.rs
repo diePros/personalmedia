@@ -34,12 +34,10 @@ use super::session::{AuthRejection, CsrfForm, CurrentUser, NoFields};
 use super::{AppState, CspOverride, Page, is_htmx, render};
 use crate::documents::{DocError, OnDuplicate, UploadMeta, validate_meta};
 use crate::keyring::Unlocked;
-use crate::user_db::documents::get_document_text;
 use crate::user_db::vectors::embed_status_words;
-use crate::user_db::vectors::{has_candidates, passage, search as vectors_search};
 use crate::user_db::{
-    AccessFilter, Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides,
-    effective_level, get_access_defaults, get_document, list_documents, list_tags_visible, search,
+    Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides, effective_level,
+    get_access_defaults, get_document, list_documents, list_tags_visible, search,
     set_document_access,
 };
 
@@ -91,13 +89,7 @@ pub(super) fn now() -> i64 {
 
 /// The owner's web view: switchboard channel `Web`, capped at `Full`.
 pub fn web_filter() -> ListFilter {
-    ListFilter {
-        access: Some(AccessFilter {
-            channel: Channel::Web,
-            cap: Level::Full,
-        }),
-        ..ListFilter::default()
-    }
+    Viewer::web().filter()
 }
 
 fn web_level(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<Level> {
@@ -732,16 +724,6 @@ async fn meaning_results(
         prev_url: None,
         next_url: None,
     };
-    // Never download the model on a query.
-    let engine = state.engine.clone();
-    let probe = engine.clone();
-    let available = tokio::task::spawn_blocking(move || probe.is_available())
-        .await
-        .map_err(internal)?;
-    if !available {
-        results.notice = Some(MEANING_NO_MODEL);
-        return Ok(results);
-    }
     filter.limit = 0;
     filter.offset = 0;
     // With a tag or date filter, "nothing indexed" would mislead.
@@ -749,52 +731,26 @@ async fn meaning_results(
         || filter.date_from.is_some()
         || filter.date_to.is_some()
         || filter.needs_transcription;
-    // Nothing visible: answer without loading the model.
-    let f1 = filter.clone();
-    let any = db(&session.unlocked, move |c| has_candidates(c, &f1))
-        .await?
-        .map_err(internal)?;
-    if !any {
-        results.notice = Some(if filtered {
-            MEANING_NO_MATCH
-        } else {
-            MEANING_NO_INDEX
-        });
-        return Ok(results);
-    }
     let text: String = text.chars().take(MEANING_QUERY_MAX).collect();
-    let qv = match tokio::task::spawn_blocking(move || engine.embed_query(&text))
-        .await
-        .map_err(internal)?
-    {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "semantic query embedding failed");
+    let outcome = crate::meaning::search(
+        state.engine.clone(),
+        &session.unlocked,
+        &Viewer::web(),
+        filter,
+        text,
+        MEANING_LIMIT,
+        MEANING_PASSAGE_MAX,
+    )
+    .await
+    .map_err(internal)?;
+    let hits = match outcome {
+        crate::meaning::Outcome::Unavailable => {
             results.notice = Some(MEANING_NO_MODEL);
             return Ok(results);
         }
+        crate::meaning::Outcome::Hits(hits) => hits,
     };
-    let rows = db(&session.unlocked, move |c| -> anyhow::Result<Vec<Row>> {
-        let hits = vectors_search(c, &qv, &filter, MEANING_LIMIT)?;
-        let mut rows = Vec::with_capacity(hits.len());
-        for (doc, score, chunk) in hits {
-            let text = get_document_text(c, &doc.id)?.unwrap_or_default();
-            rows.push(Row {
-                snippet: Some(escape_html(&passage(
-                    &text,
-                    chunk.start,
-                    chunk.end,
-                    MEANING_PASSAGE_MAX,
-                ))),
-                match_pct: Some(match_pct(score)),
-                ..row_of(doc)
-            });
-        }
-        Ok(rows)
-    })
-    .await?
-    .map_err(internal)?;
-    if rows.is_empty() {
+    if hits.is_empty() {
         // Every document with vectors scores; none means nothing is indexed.
         results.notice = Some(if filtered {
             MEANING_NO_MATCH
@@ -802,7 +758,14 @@ async fn meaning_results(
             MEANING_NO_INDEX
         });
     }
-    results.rows = rows;
+    results.rows = hits
+        .into_iter()
+        .map(|h| Row {
+            snippet: Some(escape_html(&h.passage)),
+            match_pct: Some(match_pct(h.score)),
+            ..row_of(h.doc)
+        })
+        .collect();
     Ok(results)
 }
 
@@ -1524,6 +1487,7 @@ async fn set_access(
 #[cfg(test)]
 mod meaning_tests {
     use super::*;
+    use crate::user_db::vectors::passage;
 
     /// 2026-11-17 12:28:00 UTC.
     const NOW: i64 = 1_794_918_480;

@@ -199,6 +199,8 @@ async fn web_semantic_search_finds_cross_language_match() {
     assert!(full.contains("value=\"meaning\" checked"), "{full}");
 }
 
+/// End to end with the real model: the web adapter hands the pipeline the
+/// owner's web view. (The rules themselves are tested in `tests/meaning.rs`.)
 #[tokio::test(flavor = "multi_thread")]
 async fn web_semantic_search_respects_switchboard() {
     let Some(m) = models_dir() else {
