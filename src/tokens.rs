@@ -17,8 +17,8 @@ use crate::crypto::{INFO_TOKEN, Key32, aad, fill_random, secret_kek, unwrap_key,
 use crate::keyring::Unlocked;
 use crate::system_db::{OauthTokenRow, SystemDb};
 use crate::user_db::{
-    Access, Content, GrantInfo, Level, ListFilter, TokenMeta, TokenScope, Viewer,
-    delete_token_meta, get_token_meta, insert_token_meta, touch_token,
+    Access, Content, GrantInfo, Level, TokenMeta, TokenScope, Viewer, delete_token_meta,
+    get_token_meta, insert_token_meta, touch_token,
 };
 use crate::web::AppState;
 
@@ -113,41 +113,6 @@ impl Principal {
     /// capped by the token, limited to the token's tags.
     pub fn viewer(&self) -> Viewer {
         Viewer::mcp(self.cap(), self.scope.tags.clone())
-    }
-
-    /// The filter every read of this token starts from.
-    pub fn filter(&self) -> ListFilter {
-        self.viewer().filter()
-    }
-
-    /// Names of the allowed tags in scope order (`None` = no restriction).
-    pub fn allowed_tag_names(
-        &self,
-        conn: &rusqlite::Connection,
-    ) -> anyhow::Result<Option<Vec<String>>> {
-        self.viewer().allowed_tag_names(conn)
-    }
-
-    /// For a token with a tag allow-list: `tags` with the first allowed tag
-    /// added when none of them is allowed. Fails when no allowed tag exists.
-    pub fn tags_for_upload(
-        &self,
-        conn: &rusqlite::Connection,
-        tags: Vec<String>,
-    ) -> anyhow::Result<Vec<String>> {
-        let Some(allowed) = self.allowed_tag_names(conn)? else {
-            return Ok(tags);
-        };
-        if tags.iter().any(|t| allowed.iter().any(|a| a == t.trim())) {
-            return Ok(tags);
-        }
-        let first = allowed
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("token has no usable tag"))?;
-        let mut tags = tags;
-        tags.push(first);
-        Ok(tags)
     }
 }
 
