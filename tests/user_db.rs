@@ -1047,3 +1047,117 @@ fn readonly_open_of_v4_still_works() {
         .unwrap();
     assert_eq!(ver, 4, "recover must not migrate");
 }
+
+/// The rule "may this viewer see this document at all" lives in the list and
+/// search SQL clauses and, for single documents, in `effective_level` plus a
+/// tag check. `get_document_visible` runs the SQL clause for one id; this
+/// matrix pins it to the Rust rule over channel x default x override x cap x
+/// tag allow-list.
+#[test]
+fn single_get_agrees_with_effective_level_and_tag_rule() {
+    let (_d, conn) = db();
+    let levels = [Level::Off, Level::Metadata, Level::Full];
+    let overrides: [Option<Level>; 4] = [
+        None,
+        Some(Level::Off),
+        Some(Level::Metadata),
+        Some(Level::Full),
+    ];
+    // One document per override, each tagged "a" (and one also "c").
+    let docs = ["d-none", "d-off", "d-meta", "d-full"];
+    for id in docs {
+        add(&conn, id, id, &["a"], "text");
+    }
+    add(&conn, "d-ac", "d-ac", &["a", "c"], "text");
+    let ids_ab = tag_ids(&conn, &["a".to_owned(), "b".to_owned()]).unwrap();
+    let (tag_a, tag_b) = (ids_ab[0], ids_ab[1]);
+    let allows: [Option<Vec<i64>>; 5] = [
+        None,
+        Some(vec![]),
+        Some(vec![tag_a]),
+        Some(vec![tag_b]),
+        Some(vec![tag_a, tag_b]),
+    ];
+    let mut checked = 0;
+    for default in levels {
+        set_access_defaults(
+            &conn,
+            &AccessDefaults(
+                [Channel::Web, Channel::Mcp, Channel::SemanticIndex]
+                    .into_iter()
+                    .map(|c| (c, default))
+                    .collect(),
+            ),
+        )
+        .unwrap();
+        for (id, over) in docs.iter().zip(overrides) {
+            for channel in [Channel::Web, Channel::Mcp] {
+                set_document_access(&conn, id, channel, over).unwrap();
+            }
+        }
+        for channel in [Channel::Web, Channel::Mcp] {
+            for id in docs.iter().chain(&["d-ac"]) {
+                for cap in levels {
+                    for allow in &allows {
+                        let f = ListFilter {
+                            access: Some(AccessFilter { channel, cap }),
+                            tag_allow: allow.clone(),
+                            ..Default::default()
+                        };
+                        let doc = get_document(&conn, id).unwrap().unwrap();
+                        let level = effective_level(&conn, id, channel, cap).unwrap();
+                        let tag_ok = match allow {
+                            None => true,
+                            Some(ids) => doc.tags.iter().any(|t| {
+                                ids.iter()
+                                    .any(|i| (*i == tag_a && t == "a") || (*i == tag_b && t == "b"))
+                            }),
+                        };
+                        let want = level != Level::Off && tag_ok;
+                        let got = get_document_visible(&conn, id, &f).unwrap().is_some();
+                        assert_eq!(
+                            got, want,
+                            "{channel:?} default={default:?} {id} cap={cap:?} allow={allow:?}"
+                        );
+                        // The list clause agrees with the single get.
+                        let listed = list_documents(&conn, &f)
+                            .unwrap()
+                            .iter()
+                            .any(|d| d.id == *id);
+                        assert_eq!(
+                            listed, want,
+                            "list: {channel:?} {id} cap={cap:?} allow={allow:?}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 3 * 2 * 5 * 3 * 5);
+}
+
+/// Ruling AJ: the MCP channel ignores the stored user default.
+#[test]
+fn mcp_ignores_the_stored_default() {
+    let (_d, conn) = db();
+    add(&conn, "x", "x", &["a"], "text");
+    set_access_defaults(
+        &conn,
+        &AccessDefaults(
+            [(Channel::Web, Level::Full), (Channel::Mcp, Level::Off)]
+                .into_iter()
+                .collect(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        effective_level(&conn, "x", Channel::Mcp, Level::Full).unwrap(),
+        Level::Full
+    );
+    assert!(
+        get_document_visible(&conn, "x", &mcp(Level::Full))
+            .unwrap()
+            .is_some()
+    );
+}

@@ -410,6 +410,27 @@ pub fn find_by_sha256_visible(
     finish_one(conn, doc)
 }
 
+/// One document, if it is visible under `f`: its switchboard level on the
+/// channel is not off (under the cap) and it carries an allowed tag. The
+/// same rule as the list and search clauses, so a single get cannot disagree
+/// with them. `f.access == None` means no restriction.
+pub fn get_document_visible(
+    conn: &Connection,
+    id: &str,
+    f: &ListFilter,
+) -> Result<Option<Document>> {
+    let mut params: Vec<Value> = Vec::new();
+    let mut sql = format!("SELECT {} FROM documents d", doc_cols(conn));
+    access_clause(conn, f, &mut sql, &mut params)?;
+    tag_allow_condition(f, &mut sql, &mut params);
+    sql.push_str(" AND d.id = ?");
+    params.push(Value::Text(id.to_owned()));
+    let doc = conn
+        .query_row(&sql, params_from_iter(params), map_doc)
+        .optional()?;
+    finish_one(conn, doc)
+}
+
 fn finish_one(conn: &Connection, doc: Option<Document>) -> Result<Option<Document>> {
     match doc {
         Some(mut d) => {
