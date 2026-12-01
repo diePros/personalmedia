@@ -1,8 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="112" fill="#1d4ed8"/>
-  <path d="M136 88H312L376 152V424H136Z" fill="#ffffff"/>
-  <path d="M312 88V152H376Z" fill="#bfdbfe"/>
-  <path d="M232 290V268a24 24 0 0 1 48 0V290" fill="none" stroke="#1d4ed8" stroke-width="14"/>
-  <rect x="216" y="290" width="80" height="74" rx="10" fill="#1d4ed8"/>
-  <circle cx="256" cy="322" r="9" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <style>
+    .tile { fill: #1d4ed8; } .sheet { fill: #fafaf9; } .fold { fill: #dbeafe; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #1c1917; } .sheet { fill: #93c5fd; } .fold { fill: #60a5fa; }
+    }
+  </style>
+  <rect width="1024" height="1024" rx="220" class="tile"/>
+  <g>
+    <path d="M300 160H650L800 310V790Q800 850 740 850H300Q240 850 240 790V220Q240 160 300 160Z" class="sheet"/>
+    <path d="M650 160V250Q650 310 710 310H800Z" class="fold"/>
+    <path d="M520 455A68 68 0 1 0 520 591A68 68 0 1 0 520 455Z" class="tile"/>
+    <path d="M475 570H565L610 710H430Z" class="tile"/>
+  </g>
 </svg>
