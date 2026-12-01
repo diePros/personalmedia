@@ -727,8 +727,8 @@ impl Surface {
 /// A found document as a table row. A meaning hit carries its passage and
 /// match percentage, a word hit its snippet (and says when only the metadata
 /// is readable).
-fn row_for(item: Found, meaning: bool) -> Row {
-    if meaning {
+fn row_for(item: Found) -> Row {
+    if item.score.is_some() {
         Row {
             snippet: item.snippet.as_deref().map(escape_html),
             match_pct: item.score.map(match_pct),
@@ -773,7 +773,7 @@ async fn run_query(
     let idle = surface == Surface::Search && !query.is_active();
     let meaning = q.is_some() && query.mode.as_deref() == Some("meaning");
     // One meaning query per session at a time.
-    let _slot = if meaning {
+    let slot = if meaning {
         let Some(slot) = state.sessions.try_begin_meaning(&session.id) else {
             let results = ResultsView {
                 notice: Some(MEANING_BUSY),
@@ -816,6 +816,7 @@ async fn run_query(
         let outcome = find(&session.unlocked, &Viewer::web(), request)
             .await
             .map_err(internal)?;
+        drop(slot);
         let meaning_base = || ResultsView {
             notice: None,
             rows: vec![],
@@ -832,7 +833,7 @@ async fn run_query(
                 });
             }
             Outcome::Found { items, .. } if meaning => {
-                let rows: Vec<Row> = items.into_iter().map(|i| row_for(i, true)).collect();
+                let rows: Vec<Row> = items.into_iter().map(row_for).collect();
                 // Every document with vectors scores; none means nothing is
                 // indexed.
                 let notice = rows.is_empty().then_some(if narrows {
@@ -850,7 +851,7 @@ async fn run_query(
                 items,
                 has_next: more,
             } => {
-                rows = items.into_iter().map(|i| row_for(i, false)).collect();
+                rows = items.into_iter().map(row_for).collect();
                 has_next = more;
             }
         }

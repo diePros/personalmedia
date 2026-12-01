@@ -61,6 +61,16 @@ pub fn setup() -> (TestApp, Arc<Unlocked>) {
 }
 
 /// A document with text and one vector, indexed for semantic search.
+/// A distinct fake hash per id (documents with equal hashes are duplicates).
+fn sha_of(id: &str) -> [u8; 32] {
+    let mut sha = [0u8; 32];
+    for (i, b) in id.bytes().enumerate() {
+        sha[i % 32] ^= b.wrapping_add(i as u8).wrapping_mul(31);
+    }
+    sha[31] = id.len() as u8;
+    sha
+}
+
 pub fn doc(u: &Unlocked, id: &str, tags: &[&str], text: &str, vector: Vec<f32>) {
     doc_dated(u, id, tags, None, text, vector);
 }
@@ -96,7 +106,7 @@ pub fn doc_at(
                 title: id.into(),
                 mime: "text/plain".into(),
                 size: 1,
-                sha256: [id.as_bytes()[0]; 32],
+                sha256: sha_of(id),
                 document_date: date.map(str::to_owned),
                 tags: tags.iter().map(|t| t.to_string()).collect(),
                 created_at,

@@ -169,7 +169,6 @@ async fn a_level_below_full_hides_the_document_on_its_channel() {
     let mut n = 0u8;
     for hide in [Level::Metadata, Level::Off] {
         for channel in [Channel::Web, Channel::Mcp, Channel::SemanticIndex] {
-            // Each document needs its own first letter (the test sha).
             let id = format!("{}-{channel:?}-{hide:?}", (b'a' + n) as char);
             n += 1;
             doc(&u, &id, &[], "text", vec![1.0, 0.0]);

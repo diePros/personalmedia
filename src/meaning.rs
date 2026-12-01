@@ -108,7 +108,7 @@ pub async fn search(
                 rest.push((score, passage(&text, chunk.start, chunk.end, passage_max)));
                 docs.push(doc);
             }
-            v.redact_tags(c, &mut docs)?;
+            v.redact_tags(c, docs.iter_mut())?;
             Ok(docs
                 .into_iter()
                 .zip(rest)

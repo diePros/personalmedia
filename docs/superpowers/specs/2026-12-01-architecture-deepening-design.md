@@ -137,3 +137,4 @@ Decisions: one module for list, words and meaning; web `/documents` and `/search
 - `ListFilter::narrows()` replaces the web's inline "is a filter active" flag.
 - Gone from the surfaces: the web `meaning_results`, the hand-built `search`/`list_documents` calls with `scoped` and `redact_tags` in MCP, and the meaning sort in the web handler.
 - Tests: `tests/find.rs` (7, fake model); shared helpers in `tests/common/semantic.rs`.
+- Review follow-ups: meaning ignores the paging fields and sort of the criteria (zeroed in `find`); limit and offset are range-checked; `redact_tags` takes an iterator, so no document is cloned; `row_for` derives its branch from the item; the web slot is released right after `find`; the test helper hashes the whole id. Left on purpose: MCP `semantic_search` stays on `meaning::search` (decided in Q2); the Search page loads its tag list in a second database round trip.

@@ -74,6 +74,13 @@ pub async fn find(u: &Arc<Unlocked>, viewer: &Viewer, req: Request) -> Result<Ou
             limit: best,
             passage_max,
         } => {
+            // Meaning is not paged: its own best-N is the only limit.
+            let criteria = ListFilter {
+                limit: 0,
+                offset: 0,
+                sort_newest: false,
+                ..criteria
+            };
             let hits = match meaning::search(engine, u, viewer, criteria, text, best, passage_max)
                 .await?
             {
@@ -131,8 +138,8 @@ fn page(
     };
     f.sort_newest = newest;
     // One extra row tells whether there is a next page.
-    f.limit = (limit + 1) as u32;
-    f.offset = offset as u32;
+    f.limit = u32::try_from(limit + 1).context("find: limit too large")?;
+    f.offset = u32::try_from(offset).context("find: offset too large")?;
     let mut items: Vec<Found> = match mode {
         Mode::Words(text) => search(c, &text, &f)?
             .into_iter()
@@ -156,10 +163,6 @@ fn page(
     };
     let has_next = items.len() > limit;
     items.truncate(limit);
-    let mut docs: Vec<Document> = items.iter().map(|i| i.doc.clone()).collect();
-    viewer.redact_tags(c, &mut docs)?;
-    for (item, doc) in items.iter_mut().zip(docs) {
-        item.doc = doc;
-    }
+    viewer.redact_tags(c, items.iter_mut().map(|i| &mut i.doc))?;
     Ok((items, has_next))
 }

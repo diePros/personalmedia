@@ -584,7 +584,7 @@ async fn search_documents(p: &Principal, a: SearchArgs) -> Result<Value, String>
         .await
         .map_err(internal)?
     else {
-        return Ok(Value::Array(vec![]));
+        return Err(internal("word search reported an unavailable model"));
     };
     let out: Vec<Value> = items
         .into_iter()
@@ -692,7 +692,7 @@ async fn list_docs(p: &Principal, a: ListArgs) -> Result<Value, String> {
         .map_err(internal)?
     {
         Outcome::Found { items, .. } => items.into_iter().map(|i| i.doc).collect(),
-        Outcome::Unavailable => vec![],
+        Outcome::Unavailable => return Err(internal("list reported an unavailable model")),
     };
     Ok(Value::Array(
         docs.iter().map(|d| Value::Object(doc_json(d))).collect(),
@@ -705,7 +705,7 @@ async fn get_doc(p: &Principal, a: IdArgs) -> Result<Value, String> {
         let Some(Seen { mut doc, level }) = viewer.document(c, &a.id)? else {
             return Ok(None);
         };
-        viewer.redact_tags(c, std::slice::from_mut(&mut doc))?;
+        viewer.redact_tags(c, [&mut doc])?;
         let text = if level == Level::Full {
             get_document_text(c, &doc.id)?
         } else {
