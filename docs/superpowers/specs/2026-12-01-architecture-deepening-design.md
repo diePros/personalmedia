@@ -58,3 +58,47 @@ Decisions:
   - 5: `run_query` mixes domain outcomes (busy meaning slot as a 429) with HTTP; sort is SQL for word search and Rust for meaning search.
   - 4: `backfill_detected_dates` is a synchronous copy of the loop in `extract.rs::spawn_date_backfill`; `apply_detected_date` is test-only code in production; tests poll with `wait_date_backfill` and `wait_locked`.
   - 6: `Principal::allowed_tag_names` rescans tags on every call.
+
+## Appendix: candidate 2 behavior inventory
+
+Written from the code before and during the refactor. "Hidden" = the Viewer may not see the document (Level `Off` on its channel under its cap, or no allowed tag).
+
+### Who sees what
+
+| Viewer | Channel | Cap | Tag allow-list | Default Level |
+|--------|---------|-----|----------------|---------------|
+| Web session | `Web` | `Full` | none | stored user default (Full unless changed) |
+| MCP token | `Mcp` | token content scope (`Metadata` or `Full`) | token tags, or none | ignored (Ruling AJ: treated as `Full` before the cap) |
+
+Effective Level = `min(override or default, cap)`. A document with Level `Off`, or without any allowed tag, is hidden and answers as "not found". The rule is one SQL clause for lists, searches and single documents (`get_document_visible`); `tests/user_db.rs::single_get_agrees_with_effective_level_and_tag_rule` pins it to `effective_level` over channel x default x override x cap x allow-list (450 cells) and to `list_documents`.
+
+### Operations
+
+| Operation | Needs | Hidden | Level too low | Checked where |
+|-----------|-------|--------|---------------|---------------|
+| Web detail page | Metadata | 404 | n/a (page shows less at Metadata) | `visible(min)` in `web/docs.rs` |
+| Web raw / download | Full | 404 | 404 | `visible(Full)` |
+| Web edit (title, date, tags, notes) | any visible | 404 | n/a | `edit_document`, one lock |
+| Web retry extraction | any visible, text status `Failed` (else 409) | 404 | n/a | handler `visible` (needs the status), then `Documents::retry_extraction` re-checks |
+| Web delete | any visible, confirm box (else 400) | 404 before the 400 | n/a | handler `visible` keeps that order, then `Documents::delete` re-checks |
+| Web access form | exempt: the owner can always change access, including un-hiding | 404 only if missing | n/a | none by design |
+| Web scan notes | the document just stored | n/a | n/a | `edit_document` with the web Viewer |
+| MCP get_document | any visible | not found | text only at Full | `visible_doc` -> `Viewer::document` |
+| MCP update_document | any visible | not found | n/a | `edit_document`, one lock, date source `Ai` |
+| MCP set_notes | any visible (also at Metadata) | not found | n/a | `edit_document`, one lock |
+| MCP set_transcription, get_page_image | cap `Full` and Level `Full` | not found | "token cannot ..." (different text from not found) | `full_doc_on`; transcription checks and writes under one lock |
+| MCP list / search / tags | filter from the Viewer | omitted | metadata-only results | `Viewer::filter()` |
+
+### Edit rules (single operation)
+
+- Order of errors when several inputs are invalid: not found, title/tags limits, date, notes length, tag rule. Before: web checked date then limits; MCP limits, tag rule, date. Unified on purpose.
+- Date: a change is recorded with the caller's source (`User` for web, `Ai` for MCP) only when the date actually differs; clearing records the source with a NULL date so detection never refills it.
+- Tag allow-list viewers: the new tags must include an allowed tag (else "tags must include an allowed tag"); tags the viewer cannot see stay on the document.
+- Notes: at most `NOTES_MAX_CHARS`. Adapters map `NotesTooLong` to their own text (web: 422 "Notes are too long"; MCP: "notes too long (at most N characters)").
+
+### Deliberately unchanged
+
+- Delete order: blob first, then the row (a failed row delete after the blob is gone is pre-existing).
+- The check and the delete are not atomic (file system in between); the only race is the owner changing access while deleting their own document.
+- Embedding after a write stays with the callers (candidate 1).
+- Web access-form exemption stays outside the visibility rule.
