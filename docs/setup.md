@@ -50,6 +50,8 @@ Everything the app stores there is encrypted per user. You can back it up as-is 
 
 ## 3. Deploy the app
 
+There are two ways to run the app: this section (a checkout with `docker compose`, updated by hand, section 9) or a pasted ZimaOS custom app with automatic updates (section 9b, `deploy/zimaos-compose.yaml`, tested on a ZimaBoard). Both use the same image, hardening and data folder; pick one, never both at once.
+
 `docker-compose.yml` in the repo root holds the fixed, hardened container setup (read-only root filesystem, no capabilities, memory limit, an in-memory `/data/tmp` for OCR scratch). **Don't edit it.** Your own settings go into a `.env` file next to it, which git does not track, so `git pull` never conflicts with them:
 
 ```bash
@@ -425,7 +427,7 @@ The data is the host folder `/DATA/AppData/personal-media` (default `DATA_DIR`).
 
 - **Docker socket.** Watchtower needs `/var/run/docker.sock`, which is root-equivalent on the board. This weakens the isolation compared with section 9, where nothing has that access.
 - **Unattended updates of a service with encrypted user data.** CI runs the test suite before it publishes an image, but a bad release can still ship. Watchtower does not roll back; a failing container just restarts (`restart: unless-stopped`) or reports unhealthy. Database migrations run automatically on start, so an older image may not be able to open data already migrated by a newer one. Therefore: take a backup (section 8) before cutting a release you push, and for a risky release publish it under a new minor tag while the board follows a pinned one.
-- **Pin or roll back.** Edit the image line of the app in ZimaOS (custom app settings) to `:1.6.4` (frozen: Watchtower never changes it) or `:1.6` (patch releases only), and re-apply. To roll back after a bad update: pin the last good version tag the same way, and if the new version migrated the data, restore the pre-update backup too. Tags `X.Y.Z` stay in GHCR until you delete them.
+- **Pin or roll back.** Edit the image line of the app in ZimaOS (custom app settings) to `:1.6.5` (frozen: Watchtower never changes it) or `:1.6` (patch releases only), and re-apply. To roll back after a bad update: pin the last good version tag the same way, and if the new version migrated the data, restore the pre-update backup too. Tags `X.Y.Z` stay in GHCR until you delete them.
 - **Stop auto-updates temporarily**: `docker stop personal-media-watchtower`.
 - **Downtime.** An update restarts the app; browsers without a remembered device are logged out once (section 9).
 
