@@ -847,11 +847,11 @@ async fn input_caps_are_invalid_params() {
         ),
         (
             "upload_document",
-            json!({"filename":"a","content_base64":b64,"tags":["x".repeat(65)]}),
+            json!({"filename":"a","content_base64":b64,"tags":["x".repeat(201)]}),
         ),
         ("update_document", json!({"id":id,"title":"t".repeat(301)})),
         ("update_document", json!({"id":id,"tags":many})),
-        ("update_document", json!({"id":id,"tags":["x".repeat(65)]})),
+        ("update_document", json!({"id":id,"tags":["x".repeat(201)]})),
     ];
     for (tool, args) in cases {
         let (status, v) = f.post(Some(&tok), &rpc_call(tool, args.clone())).await;

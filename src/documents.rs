@@ -123,7 +123,9 @@ impl Drop for FileGuard {
 pub const TITLE_MAX_CHARS: usize = 300;
 pub const FILENAME_MAX_CHARS: usize = 255;
 pub const TAGS_MAX: usize = 50;
-pub const TAG_MAX_CHARS: usize = 64;
+/// A tag is a folder path, so it has the folder path cap.
+pub const TAG_MAX_CHARS: usize = crate::folders::MAX_PATH_CHARS;
+const _: () = assert!(TAG_MAX_CHARS == 200, "update the \"tag too long\" message");
 
 /// What an edit changes. `None` leaves a field alone.
 #[derive(Clone, Copy)]
@@ -209,7 +211,7 @@ pub fn edit_document(
     Ok(())
 }
 
-/// Title <= 300 chars, filename <= 255, at most 50 tags of <= 64 chars each
+/// Title <= 300 chars, filename <= 255, at most 50 tags of <= 200 chars each
 /// (after trimming; empty tags do not count).
 pub fn validate_meta(
     title: Option<&str>,
@@ -233,7 +235,7 @@ pub fn validate_meta(
             return Err(DocError::InvalidInput("too many tags (max 50)"));
         }
         if t.chars().count() > TAG_MAX_CHARS {
-            return Err(DocError::InvalidInput("tag too long (max 64 characters)"));
+            return Err(DocError::InvalidInput("tag too long (max 200 characters)"));
         }
     }
     Ok(())

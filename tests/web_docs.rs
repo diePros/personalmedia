@@ -691,7 +691,7 @@ async fn web_input_caps_are_422() {
         .join(",");
     assert_eq!(up(vec![("tags", many)], "a.bin".into()).await, 422);
     assert_eq!(
-        up(vec![("tags", "x".repeat(65))], "a.bin".into()).await,
+        up(vec![("tags", "x".repeat(201))], "a.bin".into()).await,
         422
     );
     // The limits themselves are fine.
@@ -727,8 +727,8 @@ async fn web_input_caps_are_422() {
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(edit("ok".into(), many).await, 422);
-    assert_eq!(edit("ok".into(), "x".repeat(65)).await, 422);
-    assert_eq!(edit("t".repeat(300), "x".repeat(64)).await, 303);
+    assert_eq!(edit("ok".into(), "x".repeat(201)).await, 422);
+    assert_eq!(edit("t".repeat(300), "x".repeat(200)).await, 303);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1860,4 +1860,52 @@ async fn folder_routes_require_csrf() {
     assert_eq!(doc_tags_of(&t, &c, &id), ["Keep"]);
     let root = body_string(t.get("/documents", &c).await).await;
     assert!(!root.contains("folder=New"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_folder_paths_stay_editable() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let id = upload_at(&t, &c, "Doc", b"a", "Short").await;
+    // A 200-character path: the folder cap, well above the old 64 tag cap.
+    let long = format!("{}/{}", "a".repeat(100), "b".repeat(99));
+    assert_eq!(long.chars().count(), 200);
+    let resp = t
+        .post_form("/folders/rename", &[("from", "Short"), ("to", &long)], &c)
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(doc_tags_of(&t, &c, &id), [long.clone()]);
+    // A plain edit keeps the long tag.
+    let resp = t
+        .post_form(
+            &format!("/documents/{id}"),
+            &[("title", "Renamed"), ("date", ""), ("tags", &long)],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    // The picker adds a second long folder.
+    let other = "c".repeat(150);
+    let resp = t
+        .post_form(
+            &format!("/documents/{id}/folder"),
+            &[("folder", &other)],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(doc_tags_of(&t, &c, &id), [long.clone(), other]);
+    // One character over the cap is still refused.
+    let resp = t
+        .post_form(
+            &format!("/documents/{id}"),
+            &[
+                ("title", "Renamed"),
+                ("date", ""),
+                ("tags", &"x".repeat(201)),
+            ],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 422);
 }

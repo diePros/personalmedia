@@ -1015,7 +1015,7 @@ async fn token_form_new_restricted_tag() {
     assert_eq!(both.scope.tags.as_ref().unwrap().len(), 2);
 
     // An over-long tag is refused and nothing is created.
-    let long = "g".repeat(65);
+    let long = "g".repeat(201);
     let before = u.with_db(|conn| list_token_meta(conn).unwrap()).len();
     let resp = t
         .post_form(

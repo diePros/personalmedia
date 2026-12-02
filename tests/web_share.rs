@@ -636,7 +636,7 @@ async fn review_form_applies_input_caps_and_keeps_the_share() {
         .post_form(&format!("/share/{id}"), &[("tags", &many)], &c)
         .await;
     assert_eq!(resp.status(), 422);
-    let long_tag = "g".repeat(65);
+    let long_tag = "g".repeat(201);
     let resp = t
         .post_form(&format!("/share/{id}"), &[("tags", &long_tag)], &c)
         .await;
