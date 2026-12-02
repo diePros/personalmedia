@@ -7,7 +7,9 @@ is published through Tailscale Funnel. An MCP endpoint lets an assistant such as
 documents with scoped tokens, by keyword or, optionally, by meaning (semantic search, v1.2).
 
 - Design: [docs/superpowers/specs/2026-11-16-personal-media-design.md](docs/superpowers/specs/2026-11-16-personal-media-design.md)
-- Deploy: [docs/setup.md](docs/setup.md)
+- Deploy: [docs/setup.md](docs/setup.md), two primary ways on the ZimaBoard: a pasted ZimaOS custom
+  app with automatic updates (`deploy/zimaos-compose.yaml`, section 3b) or a checkout with
+  `docker compose` (section 3)
 
 ## Threat model
 

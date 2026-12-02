@@ -1,4 +1,4 @@
-# Personal Media + Watchtower for ZimaOS "Install a customized app" (docs/setup.md, section 9b).
+# Personal Media + Watchtower for ZimaOS "Install a customized app" (docs/setup.md, section 3b).
 # Paste this whole file into: ZimaOS -> App Store -> "Install a customized app" -> Docker Compose.
 # ZimaOS has no `.env` next to the pasted file, so the settings from `.env.example` are inline here.
 # Replace the two <placeholders> below before installing. Never put tokens into this file.
@@ -9,7 +9,7 @@
 # http://127.0.0.1:8080 over the shared host network.
 services:
   personal-media:
-    image: ghcr.io/diepros/personalmedia:1.6      # follows patch releases only; bump deliberately for 1.7 (migrations). :1.6.4 freezes, :latest follows everything
+    image: ghcr.io/diepros/personalmedia:1.7      # follows patch releases only; bump deliberately for 1.8 (migrations). :1.7.0 freezes, :latest follows everything
     container_name: personal-media               # Tailscale/docs use `docker exec personal-media ...`
     restart: unless-stopped
     network_mode: host
@@ -60,7 +60,7 @@ services:
     volumes:
       # Gives Watchtower full control of Docker (root-equivalent on the board); required for it to work.
       - /var/run/docker.sock:/var/run/docker.sock
-      # GHCR login for the private image. File must exist BEFORE install (see docs/setup.md 9b),
+      # GHCR login for the private image. File must exist BEFORE install (see docs/setup.md 3b),
       # otherwise Docker creates a directory here. Delete this line if the package is public.
       - /DATA/.docker/config.json:/config.json:ro
 
