@@ -1874,7 +1874,7 @@ async fn long_folder_paths_stay_editable() {
         .post_form("/folders/rename", &[("from", "Short"), ("to", &long)], &c)
         .await;
     assert_eq!(resp.status(), 303);
-    assert_eq!(doc_tags_of(&t, &c, &id), [long.clone()]);
+    assert_eq!(doc_tags_of(&t, &c, &id), std::slice::from_ref(&long));
     // A plain edit keeps the long tag.
     let resp = t
         .post_form(

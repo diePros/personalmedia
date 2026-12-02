@@ -258,10 +258,10 @@ pub(crate) fn load_tags(conn: &Connection, doc: &mut Document) -> Result<()> {
 fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in tags {
-        if let Some(t) = crate::folders::normalize_path(t) {
-            if !out.contains(&t) {
-                out.push(t);
-            }
+        if let Some(t) = crate::folders::normalize_path(t)
+            && !out.contains(&t)
+        {
+            out.push(t);
         }
     }
     out

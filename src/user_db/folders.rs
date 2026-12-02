@@ -38,12 +38,11 @@ fn implied_folders(raw: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
+type FolderTree = BTreeMap<String, (Option<String>, HashSet<String>)>;
+
 /// Every folder with its parent and the visible documents at or below it.
-fn folder_tree(
-    conn: &Connection,
-    f: &ListFilter,
-) -> Result<BTreeMap<String, (Option<String>, HashSet<String>)>> {
-    let mut tree: BTreeMap<String, (Option<String>, HashSet<String>)> = BTreeMap::new();
+fn folder_tree(conn: &Connection, f: &ListFilter) -> Result<FolderTree> {
+    let mut tree = FolderTree::new();
     let names = list_tags(conn)?
         .into_iter()
         .map(|(_, n)| n)

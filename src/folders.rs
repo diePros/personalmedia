@@ -90,9 +90,9 @@ mod tests {
     fn validate_caps() {
         let long = "x".repeat(201);
         assert_eq!(validate_path(&long), Err(PathError::TooLong));
-        let deep = vec!["a"; 9].join("/");
+        let deep = ["a"; 9].join("/");
         assert_eq!(validate_path(&deep), Err(PathError::TooDeep));
-        assert!(validate_path(&vec!["a"; 8].join("/")).is_ok());
+        assert!(validate_path(&["a"; 8].join("/")).is_ok());
     }
 
     #[test]
