@@ -592,6 +592,29 @@ fn add_to_folder_keeps_legacy_tag() {
 }
 
 #[test]
+fn web_edit_keeps_legacy_tag_with_surrounding_spaces() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &[]);
+    let id = legacy_tag(&conn, "a", " x ");
+    let tags = doc_tags(&conn, "a");
+    edit_document(
+        &conn,
+        &Viewer::web(),
+        "a",
+        &Edit {
+            title: Some("t"),
+            tags: Some(&tags),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "a"), [" x "]);
+    assert_eq!(tag_id(&conn, " x "), Some(id));
+    assert_eq!(tag_id(&conn, "x"), None);
+}
+
+#[test]
 fn a_clean_new_name_still_normalises() {
     let (_d, conn) = db();
     doc_with(&conn, "a", &[" New / Path ", "flat "]);

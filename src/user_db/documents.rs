@@ -256,21 +256,18 @@ pub(crate) fn load_tags(conn: &Connection, doc: &mut Document) -> Result<()> {
 }
 
 /// The tag name `raw` is stored as: an existing tag whose name is exactly
-/// `raw` trimmed is reused as is (a legacy name like `Work / Projects` or
-/// `Inbox/` from before folders keeps its row and id); any other name is
-/// normalised to a clean path. `None` when nothing is left. A flat name is
-/// just trimmed either way.
+/// `raw`, or else exactly `raw` trimmed, is reused as is (a legacy name like
+/// `Work / Projects`, `Inbox/` or ` x ` from before folders keeps its row and
+/// id); any other name is normalised to a clean path. `None` when nothing is
+/// left. A new flat name is just trimmed.
 pub(crate) fn stored_tag_name(conn: &Connection, raw: &str) -> Result<Option<String>> {
-    let trimmed = raw.trim();
-    let exists = !trimmed.is_empty()
-        && conn
-            .prepare_cached("SELECT 1 FROM tags WHERE name = ?1")?
-            .exists([trimmed])?;
-    Ok(if exists {
-        Some(trimmed.to_string())
-    } else {
-        crate::folders::normalize_path(raw)
-    })
+    let mut exists = conn.prepare_cached("SELECT 1 FROM tags WHERE name = ?1")?;
+    for candidate in [raw, raw.trim()] {
+        if !candidate.trim().is_empty() && exists.exists([candidate])? {
+            return Ok(Some(candidate.to_string()));
+        }
+    }
+    Ok(crate::folders::normalize_path(raw))
 }
 
 fn normalize_tags(conn: &Connection, tags: &[String]) -> Result<Vec<String>> {
