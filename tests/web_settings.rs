@@ -1029,6 +1029,25 @@ async fn token_form_new_restricted_tag() {
         u.with_db(|conn| list_token_meta(conn).unwrap()).len(),
         before
     );
+
+    // A new tag of only slashes would be no tag at all, so an unrestricted
+    // token: refused, nothing created.
+    for bad in ["/", " / / "] {
+        let resp = t
+            .post_form(
+                "/settings/tokens",
+                &[("name", "x"), ("new_tag", bad), ("password", PASSWORD)],
+                &c,
+            )
+            .await;
+        assert_eq!(resp.status(), 400, "{bad:?}");
+        assert!(body_string(resp).await.contains("Invalid tag"));
+        assert_eq!(
+            u.with_db(|conn| list_token_meta(conn).unwrap()).len(),
+            before,
+            "{bad:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

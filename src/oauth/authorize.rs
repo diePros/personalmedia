@@ -477,6 +477,10 @@ async fn decide(
         if let Err(DocError::InvalidInput(msg)) = validate_meta(None, None, names) {
             return Err(error_page(msg));
         }
+        // Only slashes: no tag at all, which would leave the grant unrestricted.
+        if crate::folders::normalize_path(&new_tag).is_none() {
+            return Err(error_page("Invalid tag."));
+        }
     }
 
     // The password, checked under the KDF semaphore and the same limiter keys

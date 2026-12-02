@@ -949,6 +949,34 @@ async fn consent_deny_and_csrf_and_escaping() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn consent_refuses_a_new_tag_that_is_only_slashes() {
+    // It would normalise to no tag at all, leaving the grant unrestricted.
+    let f = Flow::new().await;
+    for bad in ["/", " / / "] {
+        let req = f.consent_req("").await;
+        let resp =
+            f.t.post_form(
+                "/oauth/authorize",
+                &[
+                    ("req", req.as_str()),
+                    ("decision", "approve"),
+                    ("password", PASSWORD),
+                    ("new_tag", bad),
+                ],
+                &f.alice,
+            )
+            .await;
+        assert_eq!(resp.status(), 400, "{bad:?}");
+        assert!(resp.headers().get(header::LOCATION).is_none());
+        assert!(body_string(resp).await.contains("Invalid tag"));
+        let tokens: i64 = sys_conn(&f)
+            .query_row("SELECT count(*) FROM tokens", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tokens, 0, "{bad:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn consent_requires_password() {
     let f = Flow::new().await;
     let req = f.consent_req("").await;
