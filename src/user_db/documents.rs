@@ -268,7 +268,7 @@ fn normalize_tags(tags: &[String]) -> Vec<String> {
 }
 
 /// Delete and re-insert the FTS row from current table contents.
-fn reindex(conn: &Connection, id: &str) -> Result<()> {
+pub(crate) fn reindex(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM documents_fts WHERE doc_id = ?1", [id])?;
     conn.execute(
         "INSERT INTO documents_fts(doc_id, title, filename, tags, notes, content)

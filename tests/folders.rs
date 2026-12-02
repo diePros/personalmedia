@@ -157,3 +157,235 @@ fn legacy_tag_with_stray_slash_is_listed_by_raw_name() {
         [row("A/", "A/", 1), row("plain", "plain", 1)]
     );
 }
+
+fn tag_id(conn: &Connection, name: &str) -> Option<i64> {
+    list_tags(conn)
+        .unwrap()
+        .into_iter()
+        .find(|(_, n)| n == name)
+        .map(|(id, _)| id)
+}
+
+fn tag_names(conn: &Connection) -> Vec<String> {
+    list_tags(conn)
+        .unwrap()
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect()
+}
+
+fn doc_tags(conn: &Connection, id: &str) -> Vec<String> {
+    get_document(conn, id).unwrap().unwrap().tags
+}
+
+fn hit_ids(conn: &Connection, q: &str) -> Vec<String> {
+    search(conn, q, &Viewer::web().filter())
+        .unwrap()
+        .into_iter()
+        .map(|h| h.doc.id)
+        .collect()
+}
+
+#[test]
+fn rename_moves_subtree_and_keeps_tag_ids() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Old/Sub", "Old", "Older"]);
+    let sub = tag_id(&conn, "Old/Sub").unwrap();
+    let old = tag_id(&conn, "Old").unwrap();
+    let out = rename_folder(&conn, "Old", "New/Place", false).unwrap();
+    assert_eq!(out, RenameOutcome::Done { tags: 2 });
+    assert_eq!(tag_id(&conn, "New/Place/Sub"), Some(sub));
+    assert_eq!(tag_id(&conn, "New/Place"), Some(old));
+    // `Older` is not inside `Old` (segment-aware).
+    assert_eq!(tag_names(&conn), ["New/Place", "New/Place/Sub", "Older"]);
+    assert_eq!(
+        doc_tags(&conn, "a"),
+        ["New/Place", "New/Place/Sub", "Older"]
+    );
+}
+
+#[test]
+fn rename_updates_search() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Steuerkram"]);
+    assert_eq!(hit_ids(&conn, "steuerkram"), ["a"]);
+    rename_folder(&conn, "Steuerkram", "Finanzamt", false).unwrap();
+    assert_eq!(hit_ids(&conn, "finanzamt"), ["a"]);
+    assert!(hit_ids(&conn, "steuerkram").is_empty());
+}
+
+#[test]
+fn rename_into_itself_refused() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A/B"]);
+    assert!(matches!(
+        rename_folder(&conn, "A", "A/B", true),
+        Err(FolderError::IntoItself)
+    ));
+    assert!(matches!(
+        rename_folder(&conn, "A", "A", true),
+        Err(FolderError::IntoItself)
+    ));
+    assert!(matches!(
+        rename_folder(&conn, "A", "A//", true),
+        Err(FolderError::Invalid(_))
+    ));
+    assert!(matches!(
+        rename_folder(&conn, "Nope", "X", true),
+        Err(FolderError::NotFound)
+    ));
+    assert_eq!(tag_names(&conn), ["A/B"]);
+}
+
+#[test]
+fn rename_onto_existing_needs_confirm_then_merges() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Src/X"]);
+    doc_with(&conn, "bb", &["Src/X", "Src/Y"]);
+    doc_with(&conn, "ccc", &["Dst/X"]);
+    let y = tag_id(&conn, "Src/Y").unwrap();
+    let dst_x = tag_id(&conn, "Dst/X").unwrap();
+    assert_eq!(
+        rename_folder(&conn, "Src", "Dst", false).unwrap(),
+        RenameOutcome::NeedsConfirm { documents: 2 }
+    );
+    assert_eq!(tag_names(&conn), ["Dst/X", "Src/X", "Src/Y"]);
+    assert_eq!(
+        rename_folder(&conn, "Src", "Dst", true).unwrap(),
+        RenameOutcome::Done { tags: 2 }
+    );
+    assert_eq!(tag_names(&conn), ["Dst/X", "Dst/Y"]);
+    assert_eq!(tag_id(&conn, "Dst/X"), Some(dst_x));
+    assert_eq!(tag_id(&conn, "Dst/Y"), Some(y));
+    assert_eq!(doc_tags(&conn, "a"), ["Dst/X"]);
+    assert_eq!(doc_tags(&conn, "bb"), ["Dst/X", "Dst/Y"]);
+    let mut hits = hit_ids(&conn, "dst");
+    hits.sort();
+    assert_eq!(hits, ["a", "bb", "ccc"]);
+    assert!(hit_ids(&conn, "src").is_empty());
+}
+
+#[test]
+fn merge_with_doc_carrying_both_tags_dedupes() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Src", "Dst"]);
+    assert_eq!(
+        rename_folder(&conn, "Src", "Dst", true).unwrap(),
+        RenameOutcome::Done { tags: 1 }
+    );
+    assert_eq!(tag_names(&conn), ["Dst"]);
+    assert_eq!(doc_tags(&conn, "a"), ["Dst"]);
+}
+
+#[test]
+fn merge_blocked_by_token_names_it() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Src/X"]);
+    doc_with(&conn, "bb", &["Dst/X"]);
+    let src = tag_id(&conn, "Src/X").unwrap();
+    insert_token_meta(
+        &conn,
+        &TokenMeta {
+            id: "tok1".into(),
+            name: "claude".into(),
+            scope: TokenScope {
+                access: Access::Read,
+                content: Content::FullText,
+                tags: Some(vec![src]),
+            },
+            created_at: 1,
+            last_used_at: None,
+            grant: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rename_folder(&conn, "Src", "Dst", true).unwrap(),
+        RenameOutcome::BlockedByTokens(vec!["claude".into()])
+    );
+    assert_eq!(tag_names(&conn), ["Dst/X", "Src/X"]);
+    assert_eq!(tag_id(&conn, "Src/X"), Some(src));
+    assert_eq!(doc_tags(&conn, "a"), ["Src/X"]);
+}
+
+#[test]
+fn rename_of_registry_only_folder() {
+    let (_d, conn) = db();
+    create_folder(&conn, "Empty/Inner").unwrap();
+    create_folder(&conn, "Elsewhere").unwrap();
+    assert_eq!(
+        rename_folder(&conn, "Empty", "Moved", false).unwrap(),
+        RenameOutcome::Done { tags: 0 }
+    );
+    assert_eq!(list_registry(&conn).unwrap(), ["Elsewhere", "Moved/Inner"]);
+    // Onto an existing registry path: no conflict, just one row.
+    create_folder(&conn, "Other/Inner").unwrap();
+    rename_folder(&conn, "Moved", "Other", false).unwrap();
+    assert_eq!(list_registry(&conn).unwrap(), ["Elsewhere", "Other/Inner"]);
+}
+
+#[test]
+fn legacy_malformed_tag_can_be_renamed() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["plain"]);
+    conn.execute("INSERT INTO tags(name) VALUES ('A/')", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO document_tags(document_id, tag_id) SELECT 'a', id FROM tags WHERE name = 'A/'",
+        [],
+    )
+    .unwrap();
+    let id = tag_id(&conn, "A/").unwrap();
+    assert_eq!(
+        rename_folder(&conn, "A/", "A", false).unwrap(),
+        RenameOutcome::Done { tags: 1 }
+    );
+    assert_eq!(tag_id(&conn, "A"), Some(id));
+    assert_eq!(doc_tags(&conn, "a"), ["A", "plain"]);
+}
+
+#[test]
+fn delete_refuses_folder_with_documents() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Full/Deep"]);
+    create_folder(&conn, "Full/Empty").unwrap();
+    assert!(matches!(
+        delete_folder(&conn, "Full"),
+        Err(FolderError::NotEmpty)
+    ));
+    assert_eq!(tag_names(&conn), ["Full/Deep"]);
+    assert_eq!(list_registry(&conn).unwrap(), ["Full/Empty"]);
+}
+
+#[test]
+fn delete_empty_registry_folder() {
+    let (_d, conn) = db();
+    create_folder(&conn, "Gone/Inner").unwrap();
+    create_folder(&conn, "Gone").unwrap();
+    create_folder(&conn, "Gonezo").unwrap();
+    // An unused tag below it goes too.
+    conn.execute("INSERT INTO tags(name) VALUES ('Gone/Unused')", [])
+        .unwrap();
+    delete_folder(&conn, "Gone").unwrap();
+    assert_eq!(list_registry(&conn).unwrap(), ["Gonezo"]);
+    assert!(tag_names(&conn).is_empty());
+    assert!(matches!(
+        delete_folder(&conn, "Gone"),
+        Err(FolderError::NotFound)
+    ));
+}
+
+#[test]
+fn rename_up_onto_own_ancestor_shifts_subtree() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A/B", "A/B/B"]);
+    let ab = tag_id(&conn, "A/B").unwrap();
+    let abb = tag_id(&conn, "A/B/B").unwrap();
+    assert_eq!(
+        rename_folder(&conn, "A/B", "A", false).unwrap(),
+        RenameOutcome::Done { tags: 2 }
+    );
+    assert_eq!(tag_id(&conn, "A"), Some(ab));
+    assert_eq!(tag_id(&conn, "A/B"), Some(abb));
+    assert_eq!(doc_tags(&conn, "a"), ["A", "A/B"]);
+}
