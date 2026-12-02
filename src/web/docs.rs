@@ -687,14 +687,15 @@ fn folder_url(path: &str) -> String {
     format!("/documents?{q}")
 }
 
-/// Root first, then one crumb per segment. A name with an empty segment
-/// (legacy stray slash) is a single crumb so it still links by its raw name.
+/// Root first, then one crumb per segment. A name that is not a clean path
+/// (legacy stray slash or spaces around a segment) is listed at the root by
+/// its raw name, so it is a single crumb, as in `parent_url`.
 fn crumbs_for(path: &str) -> Vec<Crumb> {
     let mut crumbs = vec![Crumb {
         name: "Documents".into(),
         url: "/documents".into(),
     }];
-    if path.split('/').any(str::is_empty) {
+    if crate::folders::validate_path(path).as_deref() != Ok(path) {
         crumbs.push(Crumb {
             name: path.into(),
             url: folder_url(path),

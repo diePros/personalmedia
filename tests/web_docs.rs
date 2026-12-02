@@ -1574,6 +1574,26 @@ async fn whitespace_legacy_tag_is_reachable_by_raw_name() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn spaced_slash_legacy_tag_is_one_breadcrumb() {
+    // `A / B` is listed at the root by its raw name, so its breadcrumb is one
+    // crumb, not `A ` (a folder that does not exist) and ` B`.
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "SpacedDoc", b"a", "X").await;
+    rename_tag_raw(&t, &c, "X", "A / B");
+    let html = body_string(t.get("/documents?folder=A+%2F+B", &c).await).await;
+    assert!(html.contains("SpacedDoc"), "{html}");
+    let start = html.find("class=\"breadcrumb\"").expect("breadcrumb");
+    let nav = &html[start..start + html[start..].find("</nav>").unwrap()];
+    assert!(
+        nav.contains("<span aria-current=\"page\">A / B</span>"),
+        "{nav}"
+    );
+    assert!(!nav.contains("folder=A+\""), "{nav}");
+    assert_eq!(nav.matches("<a ").count(), 1, "only the root link: {nav}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn empty_legacy_root_folder_can_be_deleted() {
     let t = TestApp::new();
     let c = t.session_for("alice");
