@@ -1,11 +1,11 @@
 //! Documents, tags, extracted text, FTS index and search.
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Serialize;
 
-use super::access::{AccessFilter, Channel, Level, base_default};
+use super::access::{base_default, AccessFilter, Channel, Level};
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -318,8 +318,10 @@ pub fn list_tags_visible(conn: &Connection, f: &ListFilter) -> Result<Vec<(i64, 
             return Ok(vec![]);
         }
         let marks = vec!["?"; ids.len()].join(",");
-        sql.push_str(&format!(" AND t.id IN ({marks})"));
-        params.extend(ids.iter().map(|i| Value::Integer(*i)));
+        sql.push_str(&format!(" AND {}", tag_allowed_sql("t", &marks)));
+        for _ in 0..2 {
+            params.extend(ids.iter().map(|i| Value::Integer(*i)));
+        }
     }
     sql.push_str(" ORDER BY t.name");
     let mut stmt = conn.prepare(&sql)?;
@@ -467,7 +469,19 @@ fn finish_one(conn: &Connection, doc: Option<Document>) -> Result<Option<Documen
     }
 }
 
-/// The token tag allow-list: the document carries ANY of the allowed tag ids.
+/// SQL predicate on the tag aliased `tag`: it is an allowed id, or it lies
+/// below an allowed tag (its name starts with the allowed name plus `/`).
+/// `substr` rather than `LIKE`, so `_` and `%` in names are literal. Needs the
+/// ids bound twice, in order.
+fn tag_allowed_sql(tag: &str, marks: &str) -> String {
+    format!(
+        "({tag}.id IN ({marks}) OR EXISTS (SELECT 1 FROM tags al WHERE al.id IN ({marks}) \
+         AND substr({tag}.name, 1, length(al.name) + 1) = al.name || '/'))"
+    )
+}
+
+/// The token tag allow-list: the document carries ANY allowed tag, or a tag
+/// below one (allow-lists inherit downwards, also for tags created later).
 fn tag_allow_condition(f: &ListFilter, sql: &mut String, params: &mut Vec<Value>) {
     if let Some(ids) = &f.tag_allow {
         if ids.is_empty() {
@@ -475,10 +489,13 @@ fn tag_allow_condition(f: &ListFilter, sql: &mut String, params: &mut Vec<Value>
         } else {
             let marks = vec!["?"; ids.len()].join(",");
             sql.push_str(&format!(
-                " AND EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id \
-                 AND dt.tag_id IN ({marks}))"
+                " AND EXISTS (SELECT 1 FROM document_tags dt JOIN tags tg ON tg.id = dt.tag_id \
+                 WHERE dt.document_id = d.id AND {})",
+                tag_allowed_sql("tg", &marks)
             ));
-            params.extend(ids.iter().map(|i| Value::Integer(*i)));
+            for _ in 0..2 {
+                params.extend(ids.iter().map(|i| Value::Integer(*i)));
+            }
         }
     }
 }

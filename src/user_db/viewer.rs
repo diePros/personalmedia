@@ -5,8 +5,8 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::access::{AccessFilter, Channel, Level, effective_level};
-use super::documents::{Document, ListFilter, get_document_visible, list_tags};
+use super::access::{effective_level, AccessFilter, Channel, Level};
+use super::documents::{get_document_visible, list_tags, Document, ListFilter};
 
 /// The tag a transcription filter implies.
 const HANDWRITTEN: &str = "handwritten";
@@ -91,8 +91,9 @@ impl Viewer {
         Ok(Some(Seen { doc, level }))
     }
 
-    /// Names of the allowed tags in allow-list order (`None` = no restriction).
-    pub fn allowed_tag_names(&self, c: &Connection) -> Result<Option<Vec<String>>> {
+    /// Names of the tags the token lists, in allow-list order (`None` = no
+    /// restriction). Unlike `allowed_tag_names` this has no descendants.
+    pub fn explicit_tag_names(&self, c: &Connection) -> Result<Option<Vec<String>>> {
         let Some(ids) = &self.tag_allow else {
             return Ok(None);
         };
@@ -102,6 +103,25 @@ impl Viewer {
                 .filter_map(|id| all.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()))
                 .collect(),
         ))
+    }
+
+    /// Names of the allowed tags: the listed ones in allow-list order, then
+    /// every existing tag below them (`None` = no restriction).
+    pub fn allowed_tag_names(&self, c: &Connection) -> Result<Option<Vec<String>>> {
+        let Some(mut names) = self.explicit_tag_names(c)? else {
+            return Ok(None);
+        };
+        let explicit = names.clone();
+        for (_, n) in list_tags(c)? {
+            let below = explicit.iter().any(|a| {
+                n.strip_prefix(a.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            });
+            if below && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        Ok(Some(names))
     }
 
     /// `f` with this viewer's switchboard channel, cap and allow-list applied,
@@ -147,9 +167,9 @@ impl Viewer {
         if tags.iter().any(|t| allowed.iter().any(|a| a == t.trim())) {
             return Ok(tags);
         }
-        let first = allowed
-            .into_iter()
-            .next()
+        let first = self
+            .explicit_tag_names(c)?
+            .and_then(|e| e.into_iter().next())
             .ok_or_else(|| anyhow::anyhow!("token has no usable tag"))?;
         tags.push(first);
         Ok(tags)

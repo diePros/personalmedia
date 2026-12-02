@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Method, Request, header};
+use axum::http::{header, Method, Request};
 use bytes::Bytes;
 use common::*;
 use data_encoding::BASE64;
@@ -15,10 +15,10 @@ use personal_media::documents::{OnDuplicate, UploadMeta};
 use personal_media::keyring::Unlocked;
 use personal_media::tokens::create_token;
 use personal_media::user_db::{
-    Access, Channel, Content, Level, TextStatus, TokenScope, get_document, set_document_access,
-    set_text, tag_ids,
+    get_document, set_document_access, set_text, tag_ids, Access, Channel, Content, Level,
+    TextStatus, TokenScope,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -708,7 +708,7 @@ fn sys_conn(f: &Fx) -> rusqlite::Connection {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn forged_token_wrap_rejected_while_user_unlocked() {
-    use personal_media::crypto::{INFO_TOKEN, Key32, aad, secret_kek, wrap_key};
+    use personal_media::crypto::{aad, secret_kek, wrap_key, Key32, INFO_TOKEN};
     let f = Fx::new();
     let real = f.token(Access::Read, Content::FullText, None);
     let token_id = &real[3..35];
@@ -1102,4 +1102,108 @@ async fn api_upload_no_file(f: &Fx, token: &str) -> (u16, Value) {
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+fn ids_of(v: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restricted_token_inherits_subfolders() {
+    let f = Fx::new();
+    let a = f
+        .doc("a.dat", "geheim", &["Finance"], Some(Level::Full))
+        .await;
+    let b = f
+        .doc("b.dat", "geheim", &["Finance/Taxes"], Some(Level::Full))
+        .await;
+    let home = f.doc("c.dat", "geheim", &["Home"], Some(Level::Full)).await;
+    let tok = f.token(Access::Read, Content::FullText, Some(&["Finance"]));
+    let (_, hits) = f
+        .call(&tok, "search_documents", json!({"query":"geheim"}))
+        .await;
+    assert_eq!(ids_of(&hits), sorted(vec![a.clone(), b.clone()]));
+    let (_, list) = f.call(&tok, "list_documents", json!({})).await;
+    assert_eq!(ids_of(&list), sorted(vec![a, b]));
+    let (_, tags) = f.call(&tok, "list_tags", json!({})).await;
+    assert_eq!(tags, json!(["Finance", "Finance/Taxes"]));
+    let (_, by_tag) = f
+        .call(&tok, "list_documents", json!({"tags": ["Finance/Taxes"]}))
+        .await;
+    assert_eq!(by_tag.as_array().unwrap().len(), 1);
+    let (err, d) = f.call(&tok, "get_document", json!({"id": home})).await;
+    assert!(err);
+    assert_eq!(d, "document not found");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inheritance_is_segment_aware() {
+    let f = Fx::new();
+    f.doc("a.dat", "geheim", &["Financed"], Some(Level::Full))
+        .await;
+    f.doc("b.dat", "geheim", &["Fin_nce/X"], Some(Level::Full))
+        .await;
+    let ok = f
+        .doc("c.dat", "geheim", &["Finance"], Some(Level::Full))
+        .await;
+    let tok = f.token(Access::Read, Content::FullText, Some(&["Finance"]));
+    let (_, list) = f.call(&tok, "list_documents", json!({})).await;
+    assert_eq!(ids_of(&list), vec![ok]);
+    let (_, tags) = f.call(&tok, "list_tags", json!({})).await;
+    assert_eq!(tags, json!(["Finance"]));
+    // `_` and `%` in an allowed name are literal, not wildcards.
+    let tok = f.token(Access::Read, Content::FullText, Some(&["Fin_nce"]));
+    f.doc("d.dat", "geheim", &["Finance/Y"], Some(Level::Full))
+        .await;
+    let (_, tags) = f.call(&tok, "list_tags", json!({})).await;
+    assert_eq!(tags, json!(["Fin_nce/X"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inheritance_covers_tags_created_later() {
+    let f = Fx::new();
+    f.doc("a.dat", "geheim", &["Finance"], Some(Level::Full))
+        .await;
+    let tok = f.token(Access::Read, Content::FullText, Some(&["Finance"]));
+    let late = f
+        .doc("b.dat", "geheim", &["Finance/New"], Some(Level::Full))
+        .await;
+    let (_, list) = f.call(&tok, "list_documents", json!({})).await;
+    assert!(ids_of(&list).contains(&late));
+    let (_, d) = f.call(&tok, "get_document", json!({"id": late})).await;
+    assert_eq!(d["tags"], json!(["Finance/New"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_fallback_uses_explicit_tag() {
+    let f = Fx::new();
+    // A descendant exists and sorts before the explicit tag.
+    f.doc("a.dat", "x", &["Finance/Aaa"], Some(Level::Full))
+        .await;
+    let tok = f.token(Access::ReadWrite, Content::FullText, Some(&["Finance"]));
+    let (err, out) = f
+        .call(
+            &tok,
+            "upload_document",
+            json!({"filename":"n.dat","content_base64":BASE64.encode(b"one")}),
+        )
+        .await;
+    assert!(!err, "{out}");
+    let stored =
+        f.u.with_db(|c| get_document(c, out["id"].as_str().unwrap()))
+            .unwrap()
+            .unwrap();
+    assert_eq!(stored.tags, ["Finance"]);
 }
