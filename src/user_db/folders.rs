@@ -179,13 +179,18 @@ fn tokens_naming(conn: &Connection, tag_ids: &[i64]) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The length and depth caps of a folder path, for a rewritten name. Empty
-/// segments are not checked: a legacy stray-slash name keeps its shape.
-fn check_caps(path: &str) -> Result<(), FolderError> {
-    if path.chars().count() > MAX_PATH_CHARS {
+/// The length and depth caps of a folder path, for `new`, the rewrite of
+/// `old`. A cap is only enforced when the rename makes the name worse: a tag
+/// already over it (lenient tag writes are not depth-capped) may still move
+/// sideways or up. Empty segments are not checked: a legacy stray-slash name
+/// keeps its shape.
+fn check_caps(new: &str, old: &str) -> Result<(), FolderError> {
+    let chars = |p: &str| p.chars().count();
+    let depth = |p: &str| p.split('/').count();
+    if chars(new) > MAX_PATH_CHARS && chars(new) > chars(old) {
         return Err(FolderError::Invalid(PathError::TooLong));
     }
-    if path.split('/').count() > MAX_DEPTH {
+    if depth(new) > MAX_DEPTH && depth(new) > depth(old) {
         return Err(FolderError::Invalid(PathError::TooDeep));
     }
     Ok(())
@@ -196,7 +201,8 @@ fn check_caps(path: &str) -> Result<(), FolderError> {
 /// at or below it. A rewritten name that already exists merges into that tag:
 /// it needs `confirmed`, and is refused while a token's allow-list names the
 /// tag that would disappear. Refused if a rewritten name would exceed the
-/// path caps. Renamed tags keep their ids. One transaction.
+/// path caps and is longer or deeper than before. Renamed tags keep their
+/// ids. One transaction.
 pub fn rename_folder(
     conn: &Connection,
     from: &str,
@@ -218,7 +224,7 @@ pub fn rename_folder(
         return Err(FolderError::NotFound);
     }
     for name in sources.iter().map(|(_, n)| n).chain(&registry) {
-        check_caps(&rewrite(name))?;
+        check_caps(&rewrite(name), name)?;
     }
     // A merge target is a tag that stays where it is; a source can only be
     // hit by another source's new name when moving up (`A/B` to `A`).

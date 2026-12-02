@@ -463,6 +463,39 @@ fn rename_refused_when_rewritten_tag_too_long() {
 }
 
 #[test]
+fn rename_allowed_when_it_does_not_deepen_an_over_cap_tag() {
+    // Lenient tag writes (MCP, free text) are not depth-capped: a 10-level
+    // tag exists. Renaming its root keeps it 10 deep, so that is no reason
+    // to refuse; pushing it deeper still is.
+    let (_d, conn) = db();
+    let deep = ["a"; 10].join("/");
+    doc_with(&conn, "x", &[deep.as_str()]);
+    assert_eq!(doc_tags(&conn, "x"), std::slice::from_ref(&deep));
+    assert!(matches!(
+        rename_folder(&conn, "a", "p/q", false),
+        Err(FolderError::Invalid(PathError::TooDeep))
+    ));
+    assert_eq!(
+        rename_folder(&conn, "a", "b", false).unwrap(),
+        RenameOutcome::Done { tags: 1 }
+    );
+    assert_eq!(doc_tags(&conn, "x"), [format!("b/{}", ["a"; 9].join("/"))]);
+}
+
+#[test]
+fn rename_allowed_when_it_does_not_lengthen_an_over_cap_tag() {
+    let (_d, conn) = db();
+    let long = format!("Lx/{}", "y".repeat(250));
+    doc_with(&conn, "x", &[long.as_str()]);
+    assert!(matches!(
+        rename_folder(&conn, "Lx", "Lxx", false),
+        Err(FolderError::Invalid(PathError::TooLong))
+    ));
+    rename_folder(&conn, "Lx", "L", false).unwrap();
+    assert_eq!(doc_tags(&conn, "x"), [format!("L/{}", "y".repeat(250))]);
+}
+
+#[test]
 fn rename_keeps_legacy_stray_slash_descendant() {
     // Only the caps are checked on rewritten names: a legacy `A/` below `A`
     // must not block renaming `A` (it moves as `B/`, still malformed).

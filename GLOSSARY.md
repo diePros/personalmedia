@@ -20,7 +20,7 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 
 **Tag allow-list**: an optional restriction on a token so it sees and writes only documents carrying allowed tags. It inherits downwards: allowing `Finance` also allows `Finance/Taxes` and every folder below it. This applies to all tokens.
 
-**Folder**: a tag path whose segments are joined by `/` (`Finance/Taxes/2024`; at most 8 segments and 200 characters, `src/folders.rs`). Folders are not a separate store: a folder exists while a tag at or below it is in use, or while it is in the folder registry. A document is listed in the folder named exactly like one of its tags and counted in every folder above it. Rename, move and merge rewrite the tags beneath the folder.
+**Folder**: a tag path whose segments are joined by `/` (`Finance/Taxes/2024`; a folder created, renamed or moved through the folder forms has at most 8 segments and 200 characters, `src/folders.rs`; tags written leniently, such as free-text, upload or MCP tags, are not capped on depth). Folders are not a separate store: a folder exists while a tag at or below it is in use, or while it is in the folder registry. A document is listed in the folder named exactly like one of its tags and counted in every folder above it. Rename, move and merge rewrite the tags beneath the folder.
 
 **Folder registry**: the per-user `folders` table of folder paths created explicitly, so an empty folder survives with no documents (`src/user_db/folders.rs`). Tags stay the source of truth; the registry only adds folders.
 
