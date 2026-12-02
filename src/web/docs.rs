@@ -38,7 +38,7 @@ use crate::keyring::Unlocked;
 use crate::user_db::vectors::embed_status_words;
 use crate::user_db::{
     Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides, effective_level,
-    get_access_defaults, get_document, list_tags_visible, set_document_access,
+    folder_entries, get_access_defaults, get_document, list_tags_visible, set_document_access,
 };
 
 const PAGE_SIZE: u32 = 50;
@@ -496,6 +496,9 @@ struct ListQuery {
     mode: Option<String>,
     /// `best` (default) or `newest`.
     sort: Option<String>,
+    /// Documents page only: the folder being browsed (`None` = root). Not a
+    /// search parameter.
+    folder: Option<String>,
 }
 
 impl ListQuery {
@@ -641,6 +644,100 @@ struct ResultsPartial {
 struct DocumentsPage {
     page: Page,
     results: ResultsView,
+    folder: FolderView,
+}
+
+/// One step of the folder breadcrumb.
+struct Crumb {
+    name: String,
+    url: String,
+}
+
+/// A child folder tile.
+struct FolderTile {
+    name: String,
+    count: usize,
+    url: String,
+}
+
+/// The folder part of the Documents page.
+struct FolderView {
+    /// The folder being browsed; `None` at the root.
+    path: Option<String>,
+    /// Root first; empty at the root.
+    crumbs: Vec<Crumb>,
+    subfolders: Vec<FolderTile>,
+    /// No documents at or below this folder (the delete form's gate).
+    #[allow(dead_code)] // read by the delete form (next task)
+    can_delete: bool,
+}
+
+fn folder_url(path: &str) -> String {
+    let q = serde_urlencoded::to_string([("folder", path)]).unwrap_or_default();
+    format!("/documents?{q}")
+}
+
+/// Root first, then one crumb per segment. A name with an empty segment
+/// (legacy stray slash) is a single crumb so it still links by its raw name.
+fn crumbs_for(path: &str) -> Vec<Crumb> {
+    let mut crumbs = vec![Crumb {
+        name: "Documents".into(),
+        url: "/documents".into(),
+    }];
+    if path.split('/').any(str::is_empty) {
+        crumbs.push(Crumb {
+            name: path.into(),
+            url: folder_url(path),
+        });
+        return crumbs;
+    }
+    let mut acc = String::new();
+    for seg in path.split('/') {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        crumbs.push(Crumb {
+            name: seg.into(),
+            url: folder_url(&acc),
+        });
+    }
+    crumbs
+}
+
+async fn folder_view(
+    session: &super::session::Session,
+    path: Option<String>,
+) -> Result<FolderView, Response> {
+    let lookup = path.clone();
+    let (entries, own) = db(&session.unlocked, move |c| {
+        let f = web_filter();
+        let entries = folder_entries(c, &f, lookup.as_deref())?;
+        // Own subtree count, from the parent's listing (`None`: unknown).
+        let own = match &lookup {
+            Some(p) => folder_entries(c, &f, crate::folders::parent(p))?
+                .into_iter()
+                .find(|e| &e.path == p)
+                .map(|e| e.count),
+            None => None,
+        };
+        Ok::<_, anyhow::Error>((entries, own))
+    })
+    .await?
+    .map_err(internal)?;
+    Ok(FolderView {
+        crumbs: path.as_deref().map(crumbs_for).unwrap_or_default(),
+        subfolders: entries
+            .into_iter()
+            .map(|e| FolderTile {
+                url: folder_url(&e.path),
+                name: e.name,
+                count: e.count,
+            })
+            .collect(),
+        can_delete: own == Some(0),
+        path,
+    })
 }
 
 #[derive(Template)]
@@ -687,6 +784,14 @@ fn needs_transcription_on(q: &ListQuery) -> bool {
 fn page_url(base: &str, q: &ListQuery, page: u32) -> String {
     let mut pairs: Vec<(&str, String)> = Vec::new();
     for (k, v) in [
+        (
+            "folder",
+            if base == "/documents" {
+                &q.folder
+            } else {
+                &None
+            },
+        ),
         ("q", &q.q),
         ("tag", &q.tag),
         ("from", &q.from),
@@ -761,7 +866,13 @@ async fn run_query(
         .min(100_000);
     let q = non_empty(&query.q);
     let criteria = ListFilter {
-        tags_all: non_empty(&query.tag).into_iter().collect(),
+        tags_all: match surface {
+            Surface::Documents => non_empty(&query.folder),
+            Surface::Search => None,
+        }
+        .or_else(|| non_empty(&query.tag))
+        .into_iter()
+        .collect(),
         date_from: non_empty(&query.from),
         date_to: non_empty(&query.to),
         needs_transcription: needs_transcription_on(query),
@@ -905,9 +1016,14 @@ async fn list_page(
     vary_htmx(if is_htmx(&headers) {
         render(&ResultsPartial { results })
     } else {
+        let folder = match folder_view(&session, non_empty(&query.folder)).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
         render(&DocumentsPage {
             page: Page::for_session(&session),
             results,
+            folder,
         })
     })
 }

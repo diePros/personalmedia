@@ -300,6 +300,37 @@ code.recovery-key {
   border-bottom: 1px solid var(--border);
 }
 
+.breadcrumb {
+  margin: var(--gap) 0;
+  overflow-wrap: anywhere;
+}
+
+.folder-grid {
+  list-style: none;
+  padding: 0;
+  margin: var(--gap) 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+  gap: 0.5rem;
+}
+
+.folder-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 3rem;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.folder-count {
+  font-size: 0.875rem;
+}
+
 .doc-title {
   font-weight: 500;
 }

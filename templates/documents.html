@@ -18,6 +18,21 @@
 <ul id="upload-status" class="upload-status" aria-live="polite"></ul>
 </section>
 
+{% if folder.path.is_some() -%}
+<nav class="breadcrumb" aria-label="Folder">
+{% for crumb in folder.crumbs -%}
+{% if !loop.last %}<a href="{{ crumb.url }}">{{ crumb.name }}</a><span class="muted" aria-hidden="true"> / </span>{% else %}<span aria-current="page">{{ crumb.name }}</span>{% endif -%}
+{% endfor -%}
+</nav>
+{% endif -%}
+{% if !folder.subfolders.is_empty() -%}
+<ul class="folder-grid" aria-label="Folders">
+{% for sub in folder.subfolders -%}
+<li><a class="folder-tile" href="{{ sub.url }}"><span class="folder-name">{{ sub.name }}</span><span class="muted folder-count">{{ sub.count }}</span></a></li>
+{% endfor -%}
+</ul>
+{% endif -%}
+
 <div id="results" aria-live="polite">
 {% include "_results.html" %}
 </div>

@@ -1444,3 +1444,104 @@ async fn resubmitting_the_same_date_keeps_detected_source() {
     .await;
     assert_eq!(doc_state(&t, &c, &id), (None, Some(DateSource::User)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn root_shows_folder_tiles_with_counts() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "Steuer", b"a", "Finance/Taxes").await;
+    upload_at(&t, &c, "Wohnung", b"b", "Home").await;
+    let html = body_string(t.get("/documents", &c).await).await;
+    assert!(
+        html.contains("href=\"/documents?folder=Finance\""),
+        "{html}"
+    );
+    assert!(html.contains("href=\"/documents?folder=Home\""), "{html}");
+    assert!(html.contains("folder-grid"));
+    // The recent list is unchanged.
+    assert!(html.contains("Steuer") && html.contains("Wohnung"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_page_lists_direct_documents_and_subfolders() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "DirectDoc", b"a", "Finance").await;
+    upload_at(&t, &c, "DeepDoc", b"b", "Finance/Taxes").await;
+    upload_at(&t, &c, "ElsewhereDoc", b"c", "Home").await;
+    let resp = t.get("/documents?folder=Finance", &c).await;
+    assert_eq!(resp.status(), 200);
+    let html = body_string(resp).await;
+    assert!(html.contains("DirectDoc"), "{html}");
+    assert!(!html.contains("DeepDoc"));
+    assert!(!html.contains("ElsewhereDoc"));
+    assert!(
+        html.contains("href=\"/documents?folder=Finance%2FTaxes\""),
+        "{html}"
+    );
+    assert!(!html.contains("folder=Home"));
+    // An unknown folder is an empty page, not a 404.
+    let none = t.get("/documents?folder=Nope%2FNothing", &c).await;
+    assert_eq!(none.status(), 200);
+    assert!(!body_string(none).await.contains("DirectDoc"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_page_has_breadcrumb() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "Deep", b"a", "Finance/Taxes/2024").await;
+    let html = body_string(t.get("/documents?folder=Finance%2FTaxes", &c).await).await;
+    assert!(html.contains("class=\"breadcrumb\""), "{html}");
+    assert!(html.contains("href=\"/documents\""));
+    assert!(html.contains("href=\"/documents?folder=Finance\""));
+    assert!(html.contains("Taxes"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_view_hides_web_off_documents() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let id = upload_at(&t, &c, "HiddenDoc", b"a", "Vault").await;
+    upload_at(&t, &c, "ShownDoc", b"b", "Vault").await;
+    set_access(&t, &c, &id, Some(Level::Off));
+    let html = body_string(t.get("/documents?folder=Vault", &c).await).await;
+    assert!(html.contains("ShownDoc"));
+    assert!(!html.contains("HiddenDoc"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_param_is_url_decoded_for_legacy_names() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
+    let id = upload_at(&t, &c, "LegacyDoc", b"a", "X").await;
+    u.with_db(|conn| {
+        conn.execute("UPDATE tags SET name = 'A/' WHERE name = 'X'", [])?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(root.contains("href=\"/documents?folder=A%2F\""), "{root}");
+    let html = body_string(t.get("/documents?folder=A%2F", &c).await).await;
+    assert!(html.contains("LegacyDoc"), "{html} {id}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_paging_keeps_folder_and_names_are_escaped() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    for i in 0..51 {
+        upload_at(
+            &t,
+            &c,
+            &format!("d{i}"),
+            format!("{i}").as_bytes(),
+            "R&D <b>",
+        )
+        .await;
+    }
+    let html = body_string(t.get("/documents?folder=R%26D%20%3Cb%3E", &c).await).await;
+    assert!(html.contains("folder=R%26D+%3Cb%3E&#38;page=2"), "{html}");
+    assert!(!html.contains("<b>"));
+}
