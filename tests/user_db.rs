@@ -1296,3 +1296,18 @@ fn tags_for_upload_keeps_an_allowed_tag_or_adds_the_first() {
         ["x"]
     );
 }
+
+#[test]
+fn tag_writes_normalise_paths() {
+    let (_d, conn) = db();
+    add(
+        &conn,
+        "n1",
+        "t",
+        &[" Finance / Taxes ", "A//B", "plain", "plain"],
+        "x",
+    );
+    let mut got = get_document(&conn, "n1").unwrap().unwrap().tags;
+    got.sort();
+    assert_eq!(got, vec!["A/B", "Finance/Taxes", "plain"]);
+}

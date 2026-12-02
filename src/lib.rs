@@ -8,6 +8,7 @@ pub mod documents;
 pub mod embed;
 pub mod export;
 pub mod extract;
+pub mod folders;
 pub mod find;
 pub mod harden;
 pub mod keyring;
