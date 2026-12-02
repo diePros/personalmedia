@@ -2,7 +2,8 @@
 {% block title %}Merge folders · PMS{% endblock %}
 {% block content %}
 <h1>Merge folders?</h1>
-<p>Folder <strong>{{ to }}</strong> already exists. Moving <strong>{{ from }}</strong> there merges them: {{ documents }} {% if documents == 1 %}document{% else %}documents{% endif %} will be filed under the existing folders.</p>
+<p>Folder <strong>{{ to }}</strong> already exists. Moving <strong>{{ from }}</strong> there merges the two folders.
+{% if documents == 0 %}No document changes folder: no subfolder has the same name as one already there.{% else %}{{ documents }} {% if documents == 1 %}document{% else %}documents{% endif %} will be filed under the existing folders of the same name.{% endif %}</p>
 <form method="post" action="/folders/rename" class="stack">
 <input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
 <input type="hidden" name="from" value="{{ from }}">

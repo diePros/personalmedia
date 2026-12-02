@@ -1732,6 +1732,32 @@ async fn rename_onto_existing_shows_confirm_then_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rename_onto_folder_existing_only_below_asks_without_a_count() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let a = upload_at(&t, &c, "DocA", b"a", "Src").await;
+    upload_at(&t, &c, "DocB", b"b", "Dst/x").await;
+    let resp = t
+        .post_form("/folders/rename", &[("from", "Src"), ("to", "Dst")], &c)
+        .await;
+    assert_eq!(resp.status(), 200);
+    let html = body_string(resp).await;
+    assert!(html.contains("name=\"confirm\" value=\"on\""), "{html}");
+    assert!(!html.contains("0 documents"), "{html}");
+    assert!(html.contains("No document changes folder"), "{html}");
+    assert_eq!(doc_tags_of(&t, &c, &a), ["Src"]);
+    let resp = t
+        .post_form(
+            "/folders/rename",
+            &[("from", "Src"), ("to", "Dst"), ("confirm", "on")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(doc_tags_of(&t, &c, &a), ["Dst"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rename_merge_blocked_by_token_is_409() {
     use personal_media::user_db::{Access, Content, TokenMeta, TokenScope, insert_token_meta};
     let t = TestApp::new();

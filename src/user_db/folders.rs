@@ -136,7 +136,9 @@ impl From<rusqlite::Error> for FolderError {
 pub enum RenameOutcome {
     /// `tags` tag rows were renamed or merged.
     Done { tags: usize },
-    /// The rename merges into existing tags; `documents` carry a merged tag.
+    /// `to` already exists as a folder (a tag or registry path at or below
+    /// it), so the rename merges into it; `documents` carry a tag that merges
+    /// into an existing tag (0 when only the folders merge).
     NeedsConfirm { documents: usize },
     /// A merge would delete a tag these tokens' allow-lists name.
     BlockedByTokens(Vec<String>),
@@ -198,8 +200,9 @@ fn check_caps(new: &str, old: &str) -> Result<(), FolderError> {
 
 /// Moves or renames folder `from` (an exact existing name, so a legacy
 /// malformed tag can be fixed) to `to`, rewriting every tag and registry path
-/// at or below it. A rewritten name that already exists merges into that tag:
-/// it needs `confirmed`, and is refused while a token's allow-list names the
+/// at or below it. When `to` already exists as a folder (other than through
+/// `from` itself) the rename needs `confirmed`; a rewritten name that already
+/// exists merges into that tag, refused while a token's allow-list names the
 /// tag that would disappear. Refused if a rewritten name would exceed the
 /// path caps and is longer or deeper than before. Renamed tags keep their
 /// ids. One transaction.
@@ -237,17 +240,22 @@ pub fn rename_folder(
         .iter()
         .filter_map(|(id, n)| staying.get(&rewrite(n)).map(|t| (*id, *t)))
         .collect();
-    if !merges.is_empty() {
-        let merged: Vec<i64> = merges.iter().map(|(s, _)| *s).collect();
-        if !confirmed {
-            return Ok(RenameOutcome::NeedsConfirm {
-                documents: documents_on(&tx, &merged)?.len(),
-            });
-        }
-        let blocking = tokens_naming(&tx, &merged)?;
-        if !blocking.is_empty() {
-            return Ok(RenameOutcome::BlockedByTokens(blocking));
-        }
+    // `to` already exists as a folder in its own right: a staying tag or a
+    // registry path at or below it. What only the moved folder implies does
+    // not count, so moving `A/B` up to an otherwise empty `A` just moves.
+    let target_exists = staying.keys().any(|n| is_within(n, &to))
+        || list_registry(&tx)?
+            .iter()
+            .any(|p| is_within(p, &to) && !is_within(p, from));
+    let merged: Vec<i64> = merges.iter().map(|(s, _)| *s).collect();
+    if (target_exists || !merges.is_empty()) && !confirmed {
+        return Ok(RenameOutcome::NeedsConfirm {
+            documents: documents_on(&tx, &merged)?.len(),
+        });
+    }
+    let blocking = tokens_naming(&tx, &merged)?;
+    if !blocking.is_empty() {
+        return Ok(RenameOutcome::BlockedByTokens(blocking));
     }
     let ids: Vec<i64> = sources.iter().map(|(id, _)| *id).collect();
     let affected = documents_on(&tx, &ids)?;

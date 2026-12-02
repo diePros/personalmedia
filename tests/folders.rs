@@ -320,10 +320,59 @@ fn rename_of_registry_only_folder() {
         RenameOutcome::Done { tags: 0 }
     );
     assert_eq!(list_registry(&conn).unwrap(), ["Elsewhere", "Moved/Inner"]);
-    // Onto an existing registry path: no conflict, just one row.
+    // Onto an existing registry folder: `Other` exists, so it asks first
+    // (no document is affected); confirmed, the paths become one row.
     create_folder(&conn, "Other/Inner").unwrap();
-    rename_folder(&conn, "Moved", "Other", false).unwrap();
+    assert_eq!(
+        rename_folder(&conn, "Moved", "Other", false).unwrap(),
+        RenameOutcome::NeedsConfirm { documents: 0 }
+    );
+    rename_folder(&conn, "Moved", "Other", true).unwrap();
     assert_eq!(list_registry(&conn).unwrap(), ["Elsewhere", "Other/Inner"]);
+}
+
+#[test]
+fn rename_onto_folder_existing_only_below_needs_confirm() {
+    // No tag is named `B`, but `B/x` makes `B` an existing folder.
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A/y"]);
+    doc_with(&conn, "bb", &["B/x"]);
+    assert_eq!(
+        rename_folder(&conn, "A", "B", false).unwrap(),
+        RenameOutcome::NeedsConfirm { documents: 0 }
+    );
+    assert_eq!(tag_names(&conn), ["A/y", "B/x"]);
+    assert_eq!(
+        rename_folder(&conn, "A", "B", true).unwrap(),
+        RenameOutcome::Done { tags: 1 }
+    );
+    assert_eq!(tag_names(&conn), ["B/x", "B/y"]);
+}
+
+#[test]
+fn rename_onto_registry_only_folder_needs_confirm() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A"]);
+    create_folder(&conn, "B").unwrap();
+    assert_eq!(
+        rename_folder(&conn, "A", "B", false).unwrap(),
+        RenameOutcome::NeedsConfirm { documents: 0 }
+    );
+    assert_eq!(doc_tags(&conn, "a"), ["A"]);
+    rename_folder(&conn, "A", "B", true).unwrap();
+    assert_eq!(doc_tags(&conn, "a"), ["B"]);
+}
+
+#[test]
+fn rename_up_onto_ancestor_with_other_content_needs_confirm() {
+    // `A` holds more than the moved folder (`A/C`), so it exists on its own.
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A/B"]);
+    doc_with(&conn, "bb", &["A/C"]);
+    assert_eq!(
+        rename_folder(&conn, "A/B", "A", false).unwrap(),
+        RenameOutcome::NeedsConfirm { documents: 0 }
+    );
 }
 
 #[test]
