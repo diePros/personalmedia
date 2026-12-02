@@ -1,4 +1,5 @@
 use personal_media::crypto::Key32;
+use personal_media::folders::PathError;
 use personal_media::user_db::*;
 use rusqlite::Connection;
 
@@ -388,4 +389,89 @@ fn rename_up_onto_own_ancestor_shifts_subtree() {
     assert_eq!(tag_id(&conn, "A"), Some(ab));
     assert_eq!(tag_id(&conn, "A/B"), Some(abb));
     assert_eq!(doc_tags(&conn, "a"), ["A", "A/B"]);
+}
+
+fn add_token(conn: &Connection, id: &str, name: &str, tags: Vec<i64>) {
+    insert_token_meta(
+        conn,
+        &TokenMeta {
+            id: id.into(),
+            name: name.into(),
+            scope: TokenScope {
+                access: Access::Read,
+                content: Content::FullText,
+                tags: Some(tags),
+            },
+            created_at: 1,
+            last_used_at: None,
+            grant: None,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn delete_refused_while_token_names_an_unused_tag() {
+    let (_d, conn) = db();
+    // The iOS setup's `inbox` tag: allowed by a token, no documents yet.
+    conn.execute("INSERT INTO tags(name) VALUES ('Box/inbox')", [])
+        .unwrap();
+    create_folder(&conn, "Box/Sub").unwrap();
+    let inbox = tag_id(&conn, "Box/inbox").unwrap();
+    add_token(&conn, "tok1", "iPhone", vec![inbox]);
+    add_token(&conn, "tok2", "other", vec![999]);
+    match delete_folder(&conn, "Box") {
+        Err(FolderError::BlockedByTokens(names)) => assert_eq!(names, ["iPhone"]),
+        other => panic!("{other:?}"),
+    }
+    // Nothing changed.
+    assert_eq!(tag_id(&conn, "Box/inbox"), Some(inbox));
+    assert_eq!(list_registry(&conn).unwrap(), ["Box/Sub"]);
+    // A sibling folder the token does not name still deletes.
+    delete_folder(&conn, "Box/Sub").unwrap();
+    assert!(list_registry(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn rename_refused_when_rewritten_path_too_deep() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A/B/C"]);
+    create_folder(&conn, "A/B/C/D/E").unwrap();
+    // The registry path would become P/Q/R/S/T/B/C/D/E: 9 levels.
+    assert!(matches!(
+        rename_folder(&conn, "A", "P/Q/R/S/T", false),
+        Err(FolderError::Invalid(PathError::TooDeep))
+    ));
+    assert_eq!(tag_names(&conn), ["A/B/C"]);
+    assert_eq!(list_registry(&conn).unwrap(), ["A/B/C/D/E"]);
+    assert_eq!(doc_tags(&conn, "a"), ["A/B/C"]);
+}
+
+#[test]
+fn rename_refused_when_rewritten_tag_too_long() {
+    let (_d, conn) = db();
+    let long = format!("L/{}", "y".repeat(150));
+    doc_with(&conn, "a", &[long.as_str()]);
+    let to = "z".repeat(100);
+    assert!(matches!(
+        rename_folder(&conn, "L", &to, false),
+        Err(FolderError::Invalid(PathError::TooLong))
+    ));
+    assert_eq!(tag_names(&conn), std::slice::from_ref(&long));
+    assert_eq!(doc_tags(&conn, "a"), [long]);
+}
+
+#[test]
+fn rename_keeps_legacy_stray_slash_descendant() {
+    // Only the caps are checked on rewritten names: a legacy `A/` below `A`
+    // must not block renaming `A` (it moves as `B/`, still malformed).
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["A/x"]);
+    conn.execute("INSERT INTO tags(name) VALUES ('A/')", [])
+        .unwrap();
+    assert_eq!(
+        rename_folder(&conn, "A", "B", false).unwrap(),
+        RenameOutcome::Done { tags: 2 }
+    );
+    assert_eq!(tag_names(&conn), ["B/", "B/x"]);
 }

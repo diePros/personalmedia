@@ -8,7 +8,7 @@ use rusqlite::{Connection, params};
 
 use super::documents::{ListFilter, list_tags, reindex, visible_doc_tags};
 use super::meta::list_token_meta;
-use crate::folders::{PathError, is_within, validate_path};
+use crate::folders::{MAX_DEPTH, MAX_PATH_CHARS, PathError, is_within, validate_path};
 
 /// A direct child folder with its subtree document count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +115,8 @@ pub enum FolderError {
     NotFound,
     /// A tag at or below the folder still has documents.
     NotEmpty,
+    /// Deleting would remove a tag these tokens' allow-lists name.
+    BlockedByTokens(Vec<String>),
     Db(anyhow::Error),
 }
 
@@ -163,11 +165,38 @@ fn documents_on(conn: &Connection, tag_ids: &[i64]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Names of the tokens whose tag allow-list names any of `tag_ids`.
+fn tokens_naming(conn: &Connection, tag_ids: &[i64]) -> Result<Vec<String>> {
+    Ok(list_token_meta(conn)?
+        .into_iter()
+        .filter(|t| {
+            t.scope
+                .tags
+                .as_ref()
+                .is_some_and(|ids| ids.iter().any(|id| tag_ids.contains(id)))
+        })
+        .map(|t| t.name)
+        .collect())
+}
+
+/// The length and depth caps of a folder path, for a rewritten name. Empty
+/// segments are not checked: a legacy stray-slash name keeps its shape.
+fn check_caps(path: &str) -> Result<(), FolderError> {
+    if path.chars().count() > MAX_PATH_CHARS {
+        return Err(FolderError::Invalid(PathError::TooLong));
+    }
+    if path.split('/').count() > MAX_DEPTH {
+        return Err(FolderError::Invalid(PathError::TooDeep));
+    }
+    Ok(())
+}
+
 /// Moves or renames folder `from` (an exact existing name, so a legacy
 /// malformed tag can be fixed) to `to`, rewriting every tag and registry path
 /// at or below it. A rewritten name that already exists merges into that tag:
 /// it needs `confirmed`, and is refused while a token's allow-list names the
-/// tag that would disappear. Renamed tags keep their ids. One transaction.
+/// tag that would disappear. Refused if a rewritten name would exceed the
+/// path caps. Renamed tags keep their ids. One transaction.
 pub fn rename_folder(
     conn: &Connection,
     from: &str,
@@ -188,6 +217,9 @@ pub fn rename_folder(
     if sources.is_empty() && registry.is_empty() {
         return Err(FolderError::NotFound);
     }
+    for name in sources.iter().map(|(_, n)| n).chain(&registry) {
+        check_caps(&rewrite(name))?;
+    }
     // A merge target is a tag that stays where it is; a source can only be
     // hit by another source's new name when moving up (`A/B` to `A`).
     let staying: BTreeMap<String, i64> = list_tags(&tx)?
@@ -206,16 +238,7 @@ pub fn rename_folder(
                 documents: documents_on(&tx, &merged)?.len(),
             });
         }
-        let blocking: Vec<String> = list_token_meta(&tx)?
-            .into_iter()
-            .filter(|t| {
-                t.scope
-                    .tags
-                    .as_ref()
-                    .is_some_and(|ids| ids.iter().any(|id| merged.contains(id)))
-            })
-            .map(|t| t.name)
-            .collect();
+        let blocking = tokens_naming(&tx, &merged)?;
         if !blocking.is_empty() {
             return Ok(RenameOutcome::BlockedByTokens(blocking));
         }
@@ -260,7 +283,8 @@ pub fn rename_folder(
 }
 
 /// Deletes an empty folder: its registry paths and unused tags at or below
-/// `path`. Refused while any tag there still has a document.
+/// `path`. Refused while any tag there still has a document, or while a
+/// token's allow-list names one of those tags.
 pub fn delete_folder(conn: &Connection, path: &str) -> Result<(), FolderError> {
     let tx = conn.unchecked_transaction()?;
     let tags = tags_within(&tx, path)?;
@@ -274,6 +298,10 @@ pub fn delete_folder(conn: &Connection, path: &str) -> Result<(), FolderError> {
         .collect();
     if tags.is_empty() && registry.is_empty() {
         return Err(FolderError::NotFound);
+    }
+    let blocking = tokens_naming(&tx, &ids)?;
+    if !blocking.is_empty() {
+        return Err(FolderError::BlockedByTokens(blocking));
     }
     for p in &registry {
         tx.execute("DELETE FROM folders WHERE path = ?1", [p])?;

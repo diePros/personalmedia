@@ -802,15 +802,12 @@ fn needs_transcription_on(q: &ListQuery) -> bool {
 
 fn page_url(base: &str, q: &ListQuery, page: u32) -> String {
     let mut pairs: Vec<(&str, String)> = Vec::new();
+    if base == "/documents"
+        && let Some(f) = raw_folder(q)
+    {
+        pairs.push(("folder", f));
+    }
     for (k, v) in [
-        (
-            "folder",
-            if base == "/documents" {
-                &q.folder
-            } else {
-                &None
-            },
-        ),
         ("q", &q.q),
         ("tag", &q.tag),
         ("from", &q.from),
@@ -1636,6 +1633,14 @@ fn folder_error(e: FolderError) -> Response {
             StatusCode::CONFLICT,
             "This folder still has documents. Move or delete them first.",
         ),
+        FolderError::BlockedByTokens(names) => text(
+            StatusCode::CONFLICT,
+            format!(
+                "This folder has a tag that these access tokens are limited to: {}. \
+                 Edit them in Settings first.",
+                names.join(", ")
+            ),
+        ),
         FolderError::Db(e) => internal(e),
     }
 }
@@ -1714,6 +1719,11 @@ async fn folder_rename(
         Ok(p) => p,
         Err(e) => return folder_error(FolderError::Invalid(e)),
     };
+    // The form is prefilled with the current path: submitting it unchanged
+    // is a no-op, not a move into itself.
+    if to == form.from {
+        return redirect_to(&headers, &folder_url(&to));
+    }
     let confirmed = form.confirm.as_deref() == Some("on");
     let (from, target) = (form.from.clone(), to.clone());
     let outcome = match db(&session.unlocked, move |c| {

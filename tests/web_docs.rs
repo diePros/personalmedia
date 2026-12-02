@@ -1909,3 +1909,73 @@ async fn long_folder_paths_stay_editable() {
         .await;
     assert_eq!(resp.status(), 422);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_folder_blocked_by_token_is_409() {
+    use personal_media::user_db::{Access, Content, TokenMeta, TokenScope, insert_token_meta};
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
+    u.with_db(|conn| {
+        conn.execute("INSERT INTO tags(name) VALUES ('inbox')", [])?;
+        let id: i64 =
+            conn.query_row("SELECT id FROM tags WHERE name = 'inbox'", [], |r| r.get(0))?;
+        insert_token_meta(
+            conn,
+            &TokenMeta {
+                id: "tok1".into(),
+                name: "iPhone <scan>".into(),
+                scope: TokenScope {
+                    access: Access::ReadWrite,
+                    content: Content::FullText,
+                    tags: Some(vec![id]),
+                },
+                created_at: 1,
+                last_used_at: None,
+                grant: None,
+            },
+        )?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
+    let resp = t
+        .post_form("/folders/delete", &[("path", "inbox")], &c)
+        .await;
+    assert_eq!(resp.status(), 409);
+    assert!(header_str(&resp, "content-type").starts_with("text/plain"));
+    let body = body_string(resp).await;
+    assert!(body.contains("iPhone <scan>"), "{body}");
+    assert!(body.contains("Edit them in Settings first"), "{body}");
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(root.contains("folder=inbox"), "{root}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whitespace_folder_paging_keeps_raw_name() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    for i in 0..51 {
+        upload_at(&t, &c, &format!("d{i}"), format!("{i}").as_bytes(), "X").await;
+    }
+    rename_tag_raw(&t, &c, "X", " x ");
+    let html = body_string(t.get("/documents?folder=+x+", &c).await).await;
+    assert!(html.contains("folder=+x+&#38;page=2"), "{html}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_folder_unchanged_is_a_no_op() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let id = upload_at(&t, &c, "D", b"a", "A/B").await;
+    let resp = t
+        .post_form("/folders/rename", &[("from", "A/B"), ("to", " A / B ")], &c)
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(header_str(&resp, "location"), "/documents?folder=A%2FB");
+    assert_eq!(doc_tags_of(&t, &c, &id), ["A/B"]);
+    // Into a real descendant is still refused.
+    let resp = t
+        .post_form("/folders/rename", &[("from", "A"), ("to", "A/B")], &c)
+        .await;
+    assert_eq!(resp.status(), 422);
+}
