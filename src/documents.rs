@@ -176,7 +176,12 @@ pub fn edit_document(
     {
         return Err(DocError::NotesTooLong);
     }
-    let mut tags = edit.tags.map(<[String]>::to_vec);
+    // As this viewer stores them: a restricted viewer never reuses a hidden
+    // tag's exact name, so it cannot probe for one.
+    let mut tags = match edit.tags {
+        Some(t) => Some(viewer.stored_names(c, t.to_vec())?),
+        None => None,
+    };
     if let Some(tags) = tags.as_mut()
         && let Some(visible) = viewer.allowed_tag_names(c)?
     {

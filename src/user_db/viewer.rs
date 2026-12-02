@@ -157,28 +157,60 @@ impl Viewer {
         Ok(())
     }
 
+    /// The name `raw` is stored as when this viewer writes it. Like
+    /// [`stored_tag_name`] (an existing exact legacy name is reused), except
+    /// that a viewer with an allow-list only reuses a name it can see: any
+    /// other is normalised, so the outcome never depends on whether a tag
+    /// outside its allow-list exists (it cannot probe hidden names).
+    pub fn stored_name(&self, c: &Connection, raw: &str) -> Result<Option<String>> {
+        let stored = stored_tag_name(c, raw)?;
+        let Some(allowed) = self.allowed_tag_names(c)? else {
+            return Ok(stored);
+        };
+        Ok(match stored {
+            Some(s) if allowed.contains(&s) => Some(s),
+            _ => crate::folders::normalize_path(raw),
+        })
+    }
+
+    /// `tags` as this viewer's write stores them (see [`Self::stored_name`]),
+    /// dropping names that are left empty. Unchanged without an allow-list.
+    pub fn stored_names(&self, c: &Connection, tags: Vec<String>) -> Result<Vec<String>> {
+        if self.tag_allow.is_none() {
+            return Ok(tags);
+        }
+        let mut out = Vec::with_capacity(tags.len());
+        for t in &tags {
+            if let Some(s) = self.stored_name(c, t)? {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether this viewer may attach `name` to a document: the name it is
-    /// stored as (see [`stored_tag_name`]) equals a listed tag or lies below
-    /// one, whether or not the tag exists yet. That is the same test the read
-    /// side applies to stored names, so what a viewer may write is what it
-    /// can then see. Always true without an allow-list.
+    /// stored as (see [`Self::stored_name`]) equals a listed tag or lies
+    /// below one, whether or not the tag exists yet. That is the same test
+    /// the read side applies to stored names, so what a viewer may write is
+    /// what it can then see. Always true without an allow-list.
     pub fn allows(&self, c: &Connection, name: &str) -> Result<bool> {
         let Some(explicit) = self.explicit_tag_names(c)? else {
             return Ok(true);
         };
-        let Some(name) = stored_tag_name(c, name)? else {
+        let Some(name) = self.stored_name(c, name)? else {
             return Ok(false);
         };
         Ok(explicit.iter().any(|a| is_within(&name, a)))
     }
 
-    /// For an upload by a viewer with an allow-list: `tags` with the first
-    /// listed tag added when none of them is allowed. Fails when the token
-    /// lists no existing tag.
-    pub fn tags_for_upload(&self, c: &Connection, mut tags: Vec<String>) -> Result<Vec<String>> {
+    /// For an upload by a viewer with an allow-list: `tags` as it stores them
+    /// (see [`Self::stored_names`]), with the first listed tag added when none
+    /// of them is allowed. Fails when the token lists no existing tag.
+    pub fn tags_for_upload(&self, c: &Connection, tags: Vec<String>) -> Result<Vec<String>> {
         let Some(explicit) = self.explicit_tag_names(c)? else {
             return Ok(tags);
         };
+        let mut tags = self.stored_names(c, tags)?;
         for t in &tags {
             if self.allows(c, t)? {
                 return Ok(tags);

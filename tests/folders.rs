@@ -655,7 +655,9 @@ fn token_edit_keeps_hidden_legacy_tag() {
     let mut d = get_document(&conn, "a").unwrap().unwrap();
     token.redact_tags(&conn, [&mut d]).unwrap();
     assert_eq!(d.tags, ["Finance"]);
-    assert!(!token.allows(&conn, "Finance /Secret").unwrap());
+    // Typed by the token, the name means a clean `Finance/Secret` (it never
+    // reuses a hidden exact name), which it may write.
+    assert!(token.allows(&conn, "Finance /Secret").unwrap());
     edit_document(
         &conn,
         &token,
@@ -721,4 +723,85 @@ fn token_on_trailing_slash_tag_uploads_into_it() {
     );
     assert_eq!(doc_tags(&conn, "up"), ["Inbox/"]);
     assert_eq!(visible(&conn, &token), ["a", "up"]);
+}
+
+// A restricted token must not learn whether a tag outside its allow-list
+// exists: writing a name gives the same outcome whether or not a hidden
+// legacy tag of exactly that name is there, and never attaches it.
+
+/// A db with doc `a` tagged `Finance`, optionally a hidden legacy
+/// `Finance /Secret` on another doc, and a `Finance` token.
+fn finance_setup(hidden: bool) -> (tempfile::TempDir, Connection, Viewer) {
+    let (d, conn) = db();
+    doc_with(&conn, "a", &["Finance"]);
+    if hidden {
+        doc_with(&conn, "owner", &[]);
+        legacy_tag(&conn, "owner", "Finance /Secret");
+    }
+    let token = token_viewer(vec![tag_id(&conn, "Finance").unwrap()]);
+    (d, conn, token)
+}
+
+#[test]
+fn token_edit_cannot_probe_hidden_tag_names() {
+    let outcome = |hidden: bool| {
+        let (_d, conn, token) = finance_setup(hidden);
+        let allows = token.allows(&conn, "Finance /Secret").unwrap();
+        let r = edit_document(
+            &conn,
+            &token,
+            "a",
+            &Edit {
+                tags: Some(&["Finance /Secret".to_string()]),
+                ..Default::default()
+            },
+            5,
+        )
+        .map_err(|e| format!("{e:?}"));
+        (allows, r, doc_tags(&conn, "a"))
+    };
+    let without = outcome(false);
+    assert_eq!(without, (true, Ok(()), vec!["Finance/Secret".to_string()]));
+    assert_eq!(outcome(true), without);
+}
+
+#[test]
+fn token_upload_cannot_probe_hidden_tag_names() {
+    let outcome = |hidden: bool| {
+        let (_d, conn, token) = finance_setup(hidden);
+        let tags = token
+            .tags_for_upload(&conn, vec!["Finance /Secret".into()])
+            .unwrap();
+        doc_with(
+            &conn,
+            "up",
+            &tags.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let mut d = get_document(&conn, "up").unwrap().unwrap();
+        let all = d.tags.clone();
+        token.redact_tags(&conn, [&mut d]).unwrap();
+        (all, d.tags)
+    };
+    let without = outcome(false);
+    assert_eq!(without.0, ["Finance/Secret"]);
+    assert_eq!(outcome(true), without);
+}
+
+#[test]
+fn owner_still_reuses_a_hidden_legacy_name() {
+    let (_d, conn, _token) = finance_setup(true);
+    let id = tag_id(&conn, "Finance /Secret").unwrap();
+    edit_document(
+        &conn,
+        &Viewer::web(),
+        "a",
+        &Edit {
+            tags: Some(&["Finance /Secret".to_string()]),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "a"), ["Finance /Secret"]);
+    assert_eq!(tag_id(&conn, "Finance /Secret"), Some(id));
 }
