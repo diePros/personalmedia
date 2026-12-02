@@ -702,6 +702,62 @@ async fn bearer_upload_via_api_upload() {
     assert_eq!(out["status"], "stored");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn token_writes_never_reuse_a_hidden_legacy_name() {
+    // The owner has a legacy `Finance /Secret` tag (stored before folders)
+    // that a `Finance` token cannot see. Every token write path (the bearer
+    // /api/upload the iPhone Shortcut uses, MCP upload and update) stores
+    // the clean `Finance/Secret` instead, so it cannot probe the name.
+    let f = Fx::new();
+    let hidden = f.doc("h.dat", "x", &["Other"], Some(Level::Full)).await;
+    f.u.with_db(|c| {
+        c.execute("INSERT INTO tags(name) VALUES ('Finance /Secret')", [])?;
+        c.execute(
+            "INSERT INTO document_tags(document_id, tag_id) \
+             SELECT ?1, id FROM tags WHERE name = 'Finance /Secret'",
+            [&hidden],
+        )?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
+    let id = f.doc("a.dat", "y", &["Finance"], Some(Level::Full)).await;
+    let tok = f.token(Access::ReadWrite, Content::FullText, Some(&["Finance"]));
+    let tags_of = |id: &str| f.u.with_db(|c| get_document(c, id)).unwrap().unwrap().tags;
+
+    let (status, out) = api_upload(
+        &f,
+        Some(&tok),
+        &[("tags", "Finance /Secret")],
+        "n.dat",
+        b"one",
+    )
+    .await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(tags_of(out["id"].as_str().unwrap()), ["Finance/Secret"]);
+
+    let (err, out) = f
+        .call(
+            &tok,
+            "upload_document",
+            json!({"filename":"m.dat","content_base64":BASE64.encode(b"two"),
+                   "tags":["Finance /Secret"]}),
+        )
+        .await;
+    assert!(!err, "{out}");
+    assert_eq!(tags_of(out["id"].as_str().unwrap()), ["Finance/Secret"]);
+
+    let (err, out) = f
+        .call(
+            &tok,
+            "update_document",
+            json!({"id": id, "tags":["Finance /Secret"]}),
+        )
+        .await;
+    assert!(!err, "{out}");
+    assert_eq!(tags_of(&id), ["Finance/Secret"]);
+    assert_eq!(tags_of(&hidden), ["Finance /Secret", "Other"]);
+}
+
 fn sys_conn(f: &Fx) -> rusqlite::Connection {
     rusqlite::Connection::open(f.t.dir.path().join("system.db")).unwrap()
 }
