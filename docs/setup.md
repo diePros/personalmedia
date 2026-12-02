@@ -308,6 +308,11 @@ Tools involved:
 
 **Notes:** every document has an optional **Notes** field (up to 2000 characters), editable on the document page and in the Scan save sheet. Notes count as metadata, like title and tags: they are searchable even for assistants that only get metadata, so keep secrets out of them. They are included in the ZIP export.
 
+**Folders:** a tag whose name contains `/` is a folder path, for example `Finance/Taxes/2024` (up to 8 levels). The Documents page can show tags as a folder tree: open a folder to see its subfolders and the documents tagged with exactly that path. You can create empty folders, rename, move, merge into another folder and delete them, and the document page has a folder picker next to the Tags field. A document can be in several folders. Tags typed in the free-text Tags field, uploaded, shared from a phone or set by an assistant are cleaned the same way (spaces trimmed, empty segments dropped). The tag length limit is now 200 characters (it was 64), the same as a folder path.
+
+- A token's tag allow-list covers the folders below its tags: allowing `Finance` also allows `Finance/Taxes`. Moving a folder therefore changes what tokens scoped to the old or new parent can see.
+- A merge is refused while a token's allow-list names one of the tags it would remove; remove that tag from the token first.
+
 **Document dates:** when a document has no date, PMS looks for one in its text (German and English formats; labels such as "Rechnungsdatum" or "Datum" and the top of the first page win, and it picks the earliest date when nothing stands out). The document page then shows **(found in text)** next to the date. A date you enter yourself is never replaced, and neither is one you clear. A date set by an assistant shows **(set by AI)**. Once, after the update that added this, PMS goes through existing documents without a date in the background after you sign in.
 
 ## 8. Backups

@@ -55,6 +55,9 @@ host allow-list. There is no SSE stream: `GET /mcp` is 405.
 ## Features
 
 - Per-user encryption, OCR (German and English), full-text search, tags, sharing from phones.
+- Tag folders: tags named like `Finance/Taxes/2024` form a folder tree. Browse it on the
+  Documents page, create empty folders, rename, move, merge or delete them, and file a document
+  with the folder picker. A token's tag allow-list covers the folders below its tags.
 - Scoped MCP tokens with a per-channel access switchboard (web, MCP, semantic index). Since
   2026-11-17 (owner ruling AJ) a token's or app's own scope governs what MCP sees (`full_text`
   sees content); only a document's own MCP setting limits it further. Web and semantic index

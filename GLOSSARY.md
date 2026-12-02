@@ -18,7 +18,11 @@ Domain terms used in this codebase. Architecture vocabulary (module, interface, 
 
 **Principal**: an authenticated MCP/API caller: unlocked user, token, and its scope (cap, read/write, optional tag allow-list) (`src/tokens.rs`).
 
-**Tag allow-list**: an optional restriction on a token so it sees and writes only documents carrying allowed tags.
+**Tag allow-list**: an optional restriction on a token so it sees and writes only documents carrying allowed tags. It inherits downwards: allowing `Finance` also allows `Finance/Taxes` and every folder below it. This applies to all tokens.
+
+**Folder**: a tag path whose segments are joined by `/` (`Finance/Taxes/2024`; at most 8 segments and 200 characters, `src/folders.rs`). Folders are not a separate store: a folder exists while a tag at or below it is in use, or while it is in the folder registry. A document is listed in the folder named exactly like one of its tags and counted in every folder above it. Rename, move and merge rewrite the tags beneath the folder.
+
+**Folder registry**: the per-user `folders` table of folder paths created explicitly, so an empty folder survives with no documents (`src/user_db/folders.rs`). Tags stay the source of truth; the registry only adds folders.
 
 **Viewer**: who is looking at a document: a channel, a cap and an optional tag allow-list (`src/user_db/viewer.rs`). The web session is `Viewer::web()`; an MCP token's Viewer comes from its Principal. A document the Viewer may not see is hidden, which callers treat as not found. `Viewer::unrestricted()` is the owner acting on a document the system itself just stored (a scan's notes): no switchboard rule applies. See `docs/superpowers/specs/2026-12-01-architecture-deepening-design.md`.
 
