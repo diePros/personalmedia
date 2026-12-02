@@ -49,3 +49,111 @@ fn old_database_migrates_to_v6() {
     create_folder(&conn, "Finance").unwrap();
     assert_eq!(list_registry(&conn).unwrap(), ["Finance"]);
 }
+
+fn doc_with(conn: &Connection, id: &str, tags: &[&str]) {
+    insert_document(
+        conn,
+        &NewDocument {
+            id: id.into(),
+            wrapped_dek: vec![0; 4],
+            original_filename: format!("{id}.pdf"),
+            title: id.into(),
+            mime: "application/pdf".into(),
+            size: 1,
+            sha256: [id.len() as u8; 32],
+            document_date: None,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            created_at: 1,
+        },
+    )
+    .unwrap();
+}
+
+fn entries(conn: &Connection, parent: Option<&str>) -> Vec<(String, String, usize)> {
+    let f = Viewer::web().filter();
+    folder_entries(conn, &f, parent)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.path, e.name, e.count))
+        .collect()
+}
+
+fn row(p: &str, n: &str, c: usize) -> (String, String, usize) {
+    (p.into(), n.into(), c)
+}
+
+#[test]
+fn root_lists_top_level_with_subtree_counts() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Finance/Taxes/2024", "Finance/Taxes/2023"]);
+    doc_with(&conn, "bb", &["Finance/Taxes/2023"]);
+    doc_with(&conn, "ccc", &["Finance"]);
+    doc_with(&conn, "dddd", &["Home"]);
+    assert_eq!(
+        entries(&conn, None),
+        [row("Finance", "Finance", 3), row("Home", "Home", 1)]
+    );
+    assert_eq!(
+        entries(&conn, Some("Finance")),
+        [row("Finance/Taxes", "Taxes", 2)]
+    );
+}
+
+#[test]
+fn children_of_a_folder() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Finance/Taxes/2024"]);
+    doc_with(&conn, "bb", &["Finance/Bank"]);
+    assert_eq!(
+        entries(&conn, Some("Finance")),
+        [
+            row("Finance/Bank", "Bank", 1),
+            row("Finance/Taxes", "Taxes", 1)
+        ]
+    );
+    assert_eq!(
+        entries(&conn, Some("Finance/Taxes")),
+        [row("Finance/Taxes/2024", "2024", 1)]
+    );
+}
+
+#[test]
+fn registry_only_folder_appears_with_zero() {
+    let (_d, conn) = db();
+    create_folder(&conn, "Empty/Inner").unwrap();
+    assert_eq!(entries(&conn, None), [row("Empty", "Empty", 0)]);
+    assert_eq!(
+        entries(&conn, Some("Empty")),
+        [row("Empty/Inner", "Inner", 0)]
+    );
+    assert_eq!(all_folder_paths(&conn).unwrap(), ["Empty", "Empty/Inner"]);
+}
+
+#[test]
+fn hidden_document_not_counted_but_folder_appears() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Secret/Box"]);
+    set_document_access(&conn, "a", Channel::Web, Some(Level::Off)).unwrap();
+    assert_eq!(entries(&conn, None), [row("Secret", "Secret", 0)]);
+    assert_eq!(
+        entries(&conn, Some("Secret")),
+        [row("Secret/Box", "Box", 0)]
+    );
+}
+
+#[test]
+fn legacy_tag_with_stray_slash_is_listed_by_raw_name() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["plain"]);
+    conn.execute("INSERT INTO tags(name) VALUES ('A/')", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO document_tags(document_id, tag_id) SELECT 'a', id FROM tags WHERE name = 'A/'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        entries(&conn, None),
+        [row("A/", "A/", 1), row("plain", "plain", 1)]
+    );
+}

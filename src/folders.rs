@@ -63,7 +63,10 @@ pub fn parent(path: &str) -> Option<&str> {
 
 /// `path` is `ancestor` itself or lies below it (segment-aware).
 pub fn is_within(path: &str, ancestor: &str) -> bool {
-    path == ancestor || path.strip_prefix(ancestor).is_some_and(|r| r.starts_with('/'))
+    path == ancestor
+        || path
+            .strip_prefix(ancestor)
+            .is_some_and(|r| r.starts_with('/'))
 }
 
 #[cfg(test)]

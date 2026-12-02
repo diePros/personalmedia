@@ -327,6 +327,22 @@ pub fn list_tags_visible(conn: &Connection, f: &ListFilter) -> Result<Vec<(i64, 
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// `(document id, tag name)` for every tag of every document visible under `f`
+/// (switchboard access and tag allow-list), in one query.
+pub(crate) fn visible_doc_tags(conn: &Connection, f: &ListFilter) -> Result<Vec<(String, String)>> {
+    let mut params: Vec<Value> = Vec::new();
+    let mut sql = String::from(
+        "SELECT d.id, t.name FROM documents d \
+         JOIN document_tags dt2 ON dt2.document_id = d.id \
+         JOIN tags t ON t.id = dt2.tag_id",
+    );
+    access_clause(conn, f, &mut sql, &mut params)?;
+    tag_allow_condition(f, &mut sql, &mut params);
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn set_doc_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<()> {
     conn.execute("DELETE FROM document_tags WHERE document_id = ?1", [id])?;
     for tid in tag_ids(conn, tags)? {

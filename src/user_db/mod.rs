@@ -32,7 +32,7 @@ pub use documents::{
     list_documents, list_tags, list_tags_visible, pending_document_ids, search, set_extracted_text,
     set_notes, set_text, set_transcription, tag_ids, update_document_meta_sourced,
 };
-pub use folders::{create_folder, list_registry};
+pub use folders::{FolderEntry, all_folder_paths, create_folder, folder_entries, list_registry};
 pub use meta::{
     Access, Content, GrantInfo, TokenMeta, TokenScope, delete_token_meta, get_setting,
     get_token_meta, insert_token_meta, list_token_meta, set_setting, touch_token,
