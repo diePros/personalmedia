@@ -705,7 +705,7 @@ fn index_migration_v3_rebuilds_fts_once() {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 5, "from v{from}");
+        assert_eq!(v, 6, "from v{from}");
 
         // Old content, title and tag are still searchable.
         for (q, id) in [
@@ -946,7 +946,7 @@ fn index_migration_v3_to_v4_keeps_data() {
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, 6);
     conn.execute(
         "INSERT INTO device_meta(id, label, created_at) VALUES ('d1','Mac · Safari',9)",
         [],
@@ -1021,7 +1021,7 @@ fn index_migration_v4_to_v5_keeps_data() {
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, 6);
     let (date, source): (Option<String>, Option<String>) = conn
         .query_row(
             "SELECT document_date, date_source FROM documents WHERE id='a1'",

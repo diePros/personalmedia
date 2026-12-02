@@ -12,6 +12,7 @@ use crate::crypto::Key32;
 pub mod access;
 pub mod devices;
 pub mod documents;
+pub mod folders;
 pub mod meta;
 pub mod vectors;
 pub mod viewer;
@@ -31,6 +32,7 @@ pub use documents::{
     list_documents, list_tags, list_tags_visible, pending_document_ids, search, set_extracted_text,
     set_notes, set_text, set_transcription, tag_ids, update_document_meta_sourced,
 };
+pub use folders::{create_folder, list_registry};
 pub use meta::{
     Access, Content, GrantInfo, TokenMeta, TokenScope, delete_token_meta, get_setting,
     get_token_meta, insert_token_meta, list_token_meta, set_setting, touch_token,
@@ -150,6 +152,13 @@ ALTER TABLE documents ADD COLUMN date_source TEXT
 PRAGMA user_version = 5;
 ";
 
+/// v6 (tag folders): the registry of folder paths, so an empty folder persists.
+#[doc(hidden)]
+pub const MIGRATION_V6: &str = "
+CREATE TABLE folders (path TEXT PRIMARY KEY);
+PRAGMA user_version = 6;
+";
+
 /// Open (creating if needed) the user's SQLCipher index with a raw key, and migrate.
 pub fn open_user_db(path: &Path, key: &Key32) -> Result<Connection> {
     let conn = Connection::open(path).context("opening user db")?;
@@ -173,6 +182,7 @@ pub fn open_user_db(path: &Path, key: &Key32) -> Result<Connection> {
         (3, MIGRATION_V3),
         (4, MIGRATION_V4),
         (5, MIGRATION_V5),
+        (6, MIGRATION_V6),
     ] {
         if version >= target {
             continue;
