@@ -175,14 +175,24 @@ pub fn edit_document(
         return Err(DocError::NotesTooLong);
     }
     let mut tags = edit.tags.map(<[String]>::to_vec);
-    if let (Some(tags), Some(allowed)) = (tags.as_mut(), viewer.allowed_tag_names(c)?) {
-        if !tags.iter().any(|t| allowed.iter().any(|a| a == t.trim())) {
-            return Err(DocError::TagNotAllowed);
-        }
-        // Tags the viewer cannot see stay on the document.
-        for hidden in seen.doc.tags.iter().filter(|t| !allowed.contains(t)) {
-            if !tags.iter().any(|t| t.trim() == hidden) {
-                tags.push(hidden.clone());
+    if let Some(tags) = tags.as_mut() {
+        if viewer.allowed_tag_names(c)?.is_some() {
+            let mut any_allowed = false;
+            for t in tags.iter() {
+                any_allowed |= viewer.allows(c, t)?;
+            }
+            if !any_allowed {
+                return Err(DocError::TagNotAllowed);
+            }
+            // Tags the viewer cannot see stay on the document.
+            for hidden in &seen.doc.tags {
+                if !viewer.allows(c, hidden)?
+                    && !tags
+                        .iter()
+                        .any(|t| crate::folders::normalize_path(t).as_deref() == Some(hidden))
+                {
+                    tags.push(hidden.clone());
+                }
             }
         }
     }

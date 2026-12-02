@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{header, Method, Request};
+use axum::http::{Method, Request, header};
 use bytes::Bytes;
 use common::*;
 use data_encoding::BASE64;
@@ -15,10 +15,10 @@ use personal_media::documents::{OnDuplicate, UploadMeta};
 use personal_media::keyring::Unlocked;
 use personal_media::tokens::create_token;
 use personal_media::user_db::{
-    get_document, set_document_access, set_text, tag_ids, Access, Channel, Content, Level,
-    TextStatus, TokenScope,
+    Access, Channel, Content, Level, TextStatus, TokenScope, get_document, set_document_access,
+    set_text, tag_ids,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -708,7 +708,7 @@ fn sys_conn(f: &Fx) -> rusqlite::Connection {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn forged_token_wrap_rejected_while_user_unlocked() {
-    use personal_media::crypto::{aad, secret_kek, wrap_key, Key32, INFO_TOKEN};
+    use personal_media::crypto::{INFO_TOKEN, Key32, aad, secret_kek, wrap_key};
     let f = Fx::new();
     let real = f.token(Access::Read, Content::FullText, None);
     let token_id = &real[3..35];
@@ -1164,6 +1164,8 @@ async fn inheritance_is_segment_aware() {
     let (_, tags) = f.call(&tok, "list_tags", json!({})).await;
     assert_eq!(tags, json!(["Finance"]));
     // `_` and `%` in an allowed name are literal, not wildcards.
+    f.doc("e.dat", "geheim", &["Fin%/Z"], Some(Level::Full))
+        .await;
     let tok = f.token(Access::Read, Content::FullText, Some(&["Fin_nce"]));
     f.doc("d.dat", "geheim", &["Finance/Y"], Some(Level::Full))
         .await;
@@ -1206,4 +1208,44 @@ async fn upload_fallback_uses_explicit_tag() {
             .unwrap()
             .unwrap();
     assert_eq!(stored.tags, ["Finance"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restricted_token_writes_into_new_subfolders() {
+    let f = Fx::new();
+    let id = f.doc("a.dat", "x", &["Finance"], Some(Level::Full)).await;
+    let tok = f.token(Access::ReadWrite, Content::FullText, Some(&["Finance"]));
+    let (err, out) = f
+        .call(
+            &tok,
+            "update_document",
+            json!({"id": id, "tags":["Finance/New"]}),
+        )
+        .await;
+    assert!(!err, "{out}");
+    let stored = f.u.with_db(|c| get_document(c, &id)).unwrap().unwrap();
+    assert_eq!(stored.tags, ["Finance/New"]);
+    let (err, msg) = f
+        .call(
+            &tok,
+            "update_document",
+            json!({"id": id, "tags":["Financed"]}),
+        )
+        .await;
+    assert!(err);
+    assert_eq!(msg, "tags must include an allowed tag");
+    let (err, out) = f
+        .call(
+            &tok,
+            "upload_document",
+            json!({"filename":"n.dat","content_base64":BASE64.encode(b"one"),
+                   "tags":[" Finance / Newer "]}),
+        )
+        .await;
+    assert!(!err, "{out}");
+    let stored =
+        f.u.with_db(|c| get_document(c, out["id"].as_str().unwrap()))
+            .unwrap()
+            .unwrap();
+    assert_eq!(stored.tags, ["Finance/Newer"]);
 }

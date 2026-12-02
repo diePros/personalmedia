@@ -1,11 +1,11 @@
 //! Documents, tags, extracted text, FTS index and search.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
-use super::access::{base_default, AccessFilter, Channel, Level};
+use super::access::{AccessFilter, Channel, Level, base_default};
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]

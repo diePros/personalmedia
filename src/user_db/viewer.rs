@@ -5,8 +5,8 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::access::{effective_level, AccessFilter, Channel, Level};
-use super::documents::{get_document_visible, list_tags, Document, ListFilter};
+use super::access::{AccessFilter, Channel, Level, effective_level};
+use super::documents::{Document, ListFilter, get_document_visible, list_tags};
 
 /// The tag a transcription filter implies.
 const HANDWRITTEN: &str = "handwritten";
@@ -157,19 +157,40 @@ impl Viewer {
         Ok(())
     }
 
+    /// Whether this viewer may attach `name` to a document: it equals a
+    /// listed tag or lies below one, whether or not the tag exists yet. The
+    /// name is normalised first, as it is on write. Always true without an
+    /// allow-list.
+    pub fn allows(&self, c: &Connection, name: &str) -> Result<bool> {
+        let Some(explicit) = self.explicit_tag_names(c)? else {
+            return Ok(true);
+        };
+        let Some(name) = crate::folders::normalize_path(name) else {
+            return Ok(false);
+        };
+        Ok(explicit.iter().any(|a| {
+            name == *a
+                || name
+                    .strip_prefix(a.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        }))
+    }
+
     /// For an upload by a viewer with an allow-list: `tags` with the first
-    /// allowed tag added when none of them is allowed. Fails when no allowed
-    /// tag exists.
+    /// listed tag added when none of them is allowed. Fails when the token
+    /// lists no existing tag.
     pub fn tags_for_upload(&self, c: &Connection, mut tags: Vec<String>) -> Result<Vec<String>> {
-        let Some(allowed) = self.allowed_tag_names(c)? else {
+        let Some(explicit) = self.explicit_tag_names(c)? else {
             return Ok(tags);
         };
-        if tags.iter().any(|t| allowed.iter().any(|a| a == t.trim())) {
-            return Ok(tags);
+        for t in &tags {
+            if self.allows(c, t)? {
+                return Ok(tags);
+            }
         }
-        let first = self
-            .explicit_tag_names(c)?
-            .and_then(|e| e.into_iter().next())
+        let first = explicit
+            .into_iter()
+            .next()
             .ok_or_else(|| anyhow::anyhow!("token has no usable tag"))?;
         tags.push(first);
         Ok(tags)
