@@ -1744,7 +1744,10 @@ async fn rename_onto_folder_existing_only_below_asks_without_a_count() {
     let html = body_string(resp).await;
     assert!(html.contains("name=\"confirm\" value=\"on\""), "{html}");
     assert!(!html.contains("0 documents"), "{html}");
-    assert!(html.contains("No document changes folder"), "{html}");
+    assert!(
+        html.contains("No documents are affected by the merge"),
+        "{html}"
+    );
     assert_eq!(doc_tags_of(&t, &c, &a), ["Src"]);
     let resp = t
         .post_form(
