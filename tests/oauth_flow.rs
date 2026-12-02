@@ -219,6 +219,10 @@ async fn full_flow_register_authorize_token_mcp_refresh() {
     assert!(html.contains("Hermes wants access to your documents"));
     assert!(html.contains("It will send you back to: <strong>127.0.0.1:8123</strong>"));
     assert!(html.contains("Restrict to a new tag"));
+    assert!(
+        html.contains("A tag also covers the folders below it"),
+        "{html}"
+    );
     assert!(!html.contains("<script>") && !html.contains("<style"));
 
     let (access, refresh) = f

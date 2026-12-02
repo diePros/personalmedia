@@ -126,7 +126,7 @@
 <div>
 <label for="token-new-tag">Restrict to a new tag (optional)</label>
 <input type="text" id="token-new-tag" name="new_tag" maxlength="200" autocomplete="off">
-<p class="muted">Creates the tag and adds it to the allow-list above. A token with no tag selected can reach every document.</p>
+<p class="muted">Creates the tag and adds it to the allow-list above. A token with no tag selected can reach every document. A tag also covers the folders below it: <code>Finance</code> also covers <code>Finance/Taxes</code>.</p>
 </div>
 <button type="submit">Create token</button>
 </form>
@@ -134,7 +134,7 @@
 
 <section id="ios-sharing">
 <h2>iPhone &amp; iPad sharing</h2>
-<p class="muted">iOS cannot share to web apps directly. A Shortcut adds a "PMS" entry to the share sheet that saves photos, PDFs and files into your vault, tagged <code>inbox</code>. This creates a token named "iPhone Shortcut" that can add documents and reach only the <code>inbox</code> tag (metadata and notes, no document content); revoke it below if the phone is lost.</p>
+<p class="muted">iOS cannot share to web apps directly. A Shortcut adds a "PMS" entry to the share sheet that saves photos, PDFs and files into your vault, tagged <code>inbox</code>. This creates a token named "iPhone Shortcut" that can add documents and reach only the <code>inbox</code> tag and folders below it (metadata and notes, no document content); revoke it below if the phone is lost.</p>
 <form method="post" action="/settings/ios" class="stack">
 <input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
 <div>

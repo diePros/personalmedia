@@ -955,6 +955,10 @@ async fn token_form_new_restricted_tag() {
     let html = body_string(t.get("/settings", &c).await).await;
     let form = &html[html.find("New token").unwrap()..];
     assert!(form.contains("Restrict to a new tag"), "{form}");
+    assert!(
+        form.contains("A tag also covers the folders below it"),
+        "{form}"
+    );
     assert!(form.contains("name=\"new_tag\""));
 
     // A new tag creates the tag and restricts the token to it.
