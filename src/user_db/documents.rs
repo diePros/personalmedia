@@ -255,16 +255,34 @@ pub(crate) fn load_tags(conn: &Connection, doc: &mut Document) -> Result<()> {
     Ok(())
 }
 
-fn normalize_tags(tags: &[String]) -> Vec<String> {
+/// The tag name `raw` is stored as: an existing tag whose name is exactly
+/// `raw` trimmed is reused as is (a legacy name like `Work / Projects` or
+/// `Inbox/` from before folders keeps its row and id); any other name is
+/// normalised to a clean path. `None` when nothing is left. A flat name is
+/// just trimmed either way.
+pub(crate) fn stored_tag_name(conn: &Connection, raw: &str) -> Result<Option<String>> {
+    let trimmed = raw.trim();
+    let exists = !trimmed.is_empty()
+        && conn
+            .prepare_cached("SELECT 1 FROM tags WHERE name = ?1")?
+            .exists([trimmed])?;
+    Ok(if exists {
+        Some(trimmed.to_string())
+    } else {
+        crate::folders::normalize_path(raw)
+    })
+}
+
+fn normalize_tags(conn: &Connection, tags: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for t in tags {
-        if let Some(t) = crate::folders::normalize_path(t)
+        if let Some(t) = stored_tag_name(conn, t)?
             && !out.contains(&t)
         {
             out.push(t);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Delete and re-insert the FTS row from current table contents.
@@ -286,7 +304,7 @@ pub(crate) fn reindex(conn: &Connection, id: &str) -> Result<()> {
 
 pub fn tag_ids(conn: &Connection, names: &[String]) -> Result<Vec<i64>> {
     let mut out = Vec::new();
-    for name in normalize_tags(names) {
+    for name in normalize_tags(conn, names)? {
         conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?1)", [&name])?;
         out.push(conn.query_row("SELECT id FROM tags WHERE name = ?1", [&name], |r| r.get(0))?);
     }

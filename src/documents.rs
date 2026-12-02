@@ -178,7 +178,7 @@ pub fn edit_document(
     }
     let mut tags = edit.tags.map(<[String]>::to_vec);
     if let Some(tags) = tags.as_mut()
-        && viewer.allowed_tag_names(c)?.is_some()
+        && let Some(visible) = viewer.allowed_tag_names(c)?
     {
         let mut any_allowed = false;
         for t in tags.iter() {
@@ -187,13 +187,10 @@ pub fn edit_document(
         if !any_allowed {
             return Err(DocError::TagNotAllowed);
         }
-        // Tags the viewer cannot see stay on the document.
+        // Tags the viewer cannot see (exactly those `redact_tags` hides) stay
+        // on the document; the write dedupes one it also sent.
         for hidden in &seen.doc.tags {
-            if !viewer.allows(c, hidden)?
-                && !tags
-                    .iter()
-                    .any(|t| crate::folders::normalize_path(t).as_deref() == Some(hidden))
-            {
+            if !visible.contains(hidden) {
                 tags.push(hidden.clone());
             }
         }

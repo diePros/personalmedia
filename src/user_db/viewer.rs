@@ -6,7 +6,8 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use super::access::{AccessFilter, Channel, Level, effective_level};
-use super::documents::{Document, ListFilter, get_document_visible, list_tags};
+use super::documents::{Document, ListFilter, get_document_visible, list_tags, stored_tag_name};
+use crate::folders::is_within;
 
 /// The tag a transcription filter implies.
 const HANDWRITTEN: &str = "handwritten";
@@ -112,11 +113,10 @@ impl Viewer {
             return Ok(None);
         };
         let explicit = names.clone();
+        // The read side's test on stored names (`tag_allowed_sql`): a raw
+        // prefix match, so a legacy name only has descendants by its raw name.
         for (_, n) in list_tags(c)? {
-            let below = explicit.iter().any(|a| {
-                n.strip_prefix(a.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-            });
+            let below = explicit.iter().any(|a| is_within(&n, a));
             if below && !names.contains(&n) {
                 names.push(n);
             }
@@ -157,23 +157,19 @@ impl Viewer {
         Ok(())
     }
 
-    /// Whether this viewer may attach `name` to a document: it equals a
-    /// listed tag or lies below one, whether or not the tag exists yet. The
-    /// name is normalised first, as it is on write. Always true without an
-    /// allow-list.
+    /// Whether this viewer may attach `name` to a document: the name it is
+    /// stored as (see [`stored_tag_name`]) equals a listed tag or lies below
+    /// one, whether or not the tag exists yet. That is the same test the read
+    /// side applies to stored names, so what a viewer may write is what it
+    /// can then see. Always true without an allow-list.
     pub fn allows(&self, c: &Connection, name: &str) -> Result<bool> {
         let Some(explicit) = self.explicit_tag_names(c)? else {
             return Ok(true);
         };
-        let Some(name) = crate::folders::normalize_path(name) else {
+        let Some(name) = stored_tag_name(c, name)? else {
             return Ok(false);
         };
-        Ok(explicit.iter().any(|a| {
-            name == *a
-                || name
-                    .strip_prefix(a.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-        }))
+        Ok(explicit.iter().any(|a| is_within(&name, a)))
     }
 
     /// For an upload by a viewer with an allow-list: `tags` with the first

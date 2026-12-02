@@ -1,4 +1,5 @@
 use personal_media::crypto::Key32;
+use personal_media::documents::{Edit, edit_document};
 use personal_media::folders::PathError;
 use personal_media::user_db::*;
 use rusqlite::Connection;
@@ -474,4 +475,194 @@ fn rename_keeps_legacy_stray_slash_descendant() {
         RenameOutcome::Done { tags: 2 }
     );
     assert_eq!(tag_names(&conn), ["B/", "B/x"]);
+}
+
+// Legacy tag names with a slash plus spaces or a stray slash (stored before
+// folders existed) keep their exact name and id on every write.
+
+/// Attaches the legacy tag `name` (inserted raw, as before the feature) to
+/// `doc` (none if empty) and returns its id.
+fn legacy_tag(conn: &Connection, doc: &str, name: &str) -> i64 {
+    conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?1)", [name])
+        .unwrap();
+    let id = tag_id(conn, name).unwrap();
+    if !doc.is_empty() {
+        conn.execute(
+            "INSERT INTO document_tags(document_id, tag_id) VALUES (?1, ?2)",
+            rusqlite::params![doc, id],
+        )
+        .unwrap();
+    }
+    id
+}
+
+fn visible(conn: &Connection, v: &Viewer) -> Vec<String> {
+    list_documents(conn, &v.filter())
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect()
+}
+
+fn token_viewer(ids: Vec<i64>) -> Viewer {
+    Viewer::mcp(Level::Full, Some(ids))
+}
+
+#[test]
+fn web_edit_keeps_legacy_tag_id_and_token_scope() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &[]);
+    let id = legacy_tag(&conn, "a", "Work / Projects");
+    let token = token_viewer(vec![id]);
+    assert_eq!(visible(&conn, &token), ["a"]);
+    let tags = doc_tags(&conn, "a");
+    edit_document(
+        &conn,
+        &Viewer::web(),
+        "a",
+        &Edit {
+            title: Some("renamed"),
+            tags: Some(&tags),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "a"), ["Work / Projects"]);
+    assert_eq!(tag_id(&conn, "Work / Projects"), Some(id));
+    assert_eq!(tag_id(&conn, "Work/Projects"), None);
+    assert_eq!(visible(&conn, &token), ["a"]);
+}
+
+#[test]
+fn add_to_folder_keeps_legacy_tag() {
+    // The web "Add to folder" is an edit with the current tags plus the path.
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &[]);
+    let id = legacy_tag(&conn, "a", "Inbox/");
+    let mut tags = doc_tags(&conn, "a");
+    tags.push("Archive/2026".into());
+    edit_document(
+        &conn,
+        &Viewer::web(),
+        "a",
+        &Edit {
+            tags: Some(&tags),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "a"), ["Archive/2026", "Inbox/"]);
+    assert_eq!(tag_id(&conn, "Inbox/"), Some(id));
+    assert_eq!(tag_id(&conn, "Inbox"), None);
+}
+
+#[test]
+fn a_clean_new_name_still_normalises() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &[" New / Path ", "flat "]);
+    assert_eq!(doc_tags(&conn, "a"), ["New/Path", "flat"]);
+}
+
+#[test]
+fn web_edit_does_not_widen_a_token() {
+    let (_d, conn) = db();
+    doc_with(&conn, "f", &["Finance"]);
+    doc_with(&conn, "s", &[]);
+    legacy_tag(&conn, "s", "Finance /Secret");
+    let token = token_viewer(vec![tag_id(&conn, "Finance").unwrap()]);
+    assert_eq!(visible(&conn, &token), ["f"]);
+    let tags = doc_tags(&conn, "s");
+    edit_document(
+        &conn,
+        &Viewer::web(),
+        "s",
+        &Edit {
+            title: Some("t"),
+            tags: Some(&tags),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "s"), ["Finance /Secret"]);
+    assert_eq!(visible(&conn, &token), ["f"]);
+}
+
+#[test]
+fn token_edit_keeps_hidden_legacy_tag() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &["Finance"]);
+    legacy_tag(&conn, "a", "Finance /Secret");
+    let token = token_viewer(vec![tag_id(&conn, "Finance").unwrap()]);
+    let mut d = get_document(&conn, "a").unwrap().unwrap();
+    token.redact_tags(&conn, [&mut d]).unwrap();
+    assert_eq!(d.tags, ["Finance"]);
+    assert!(!token.allows(&conn, "Finance /Secret").unwrap());
+    edit_document(
+        &conn,
+        &token,
+        "a",
+        &Edit {
+            tags: Some(&d.tags),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "a"), ["Finance", "Finance /Secret"]);
+}
+
+#[test]
+fn token_on_legacy_tag_can_use_it() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &[]);
+    let id = legacy_tag(&conn, "a", "Work / Projects");
+    let token = token_viewer(vec![id]);
+    assert!(token.allows(&conn, "Work / Projects").unwrap());
+    // A new name below it would be stored clean (`Work/Projects/Sub`), which
+    // the token would not see, so it may not write it.
+    assert!(!token.allows(&conn, "Work / Projects/Sub").unwrap());
+    assert!(!token.allows(&conn, "Work").unwrap());
+    edit_document(
+        &conn,
+        &token,
+        "a",
+        &Edit {
+            tags: Some(&["Work / Projects".to_string()]),
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(doc_tags(&conn, "a"), ["Work / Projects"]);
+    // Its uploads fall back to its own tag and stay visible to it, not to `Work`.
+    let tags = token.tags_for_upload(&conn, vec![]).unwrap();
+    doc_with(
+        &conn,
+        "up",
+        &tags.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert_eq!(doc_tags(&conn, "up"), ["Work / Projects"]);
+    assert_eq!(visible(&conn, &token), ["a", "up"]);
+    doc_with(&conn, "w", &["Work"]);
+    let work = token_viewer(vec![tag_id(&conn, "Work").unwrap()]);
+    assert_eq!(visible(&conn, &work), ["w"]);
+}
+
+#[test]
+fn token_on_trailing_slash_tag_uploads_into_it() {
+    let (_d, conn) = db();
+    doc_with(&conn, "a", &[]);
+    let id = legacy_tag(&conn, "a", "Inbox/");
+    let token = token_viewer(vec![id]);
+    let tags = token.tags_for_upload(&conn, vec![]).unwrap();
+    doc_with(
+        &conn,
+        "up",
+        &tags.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert_eq!(doc_tags(&conn, "up"), ["Inbox/"]);
+    assert_eq!(visible(&conn, &token), ["a", "up"]);
 }
