@@ -1508,6 +1508,11 @@ async fn folder_view_hides_web_off_documents() {
     let html = body_string(t.get("/documents?folder=Vault", &c).await).await;
     assert!(html.contains("ShownDoc"));
     assert!(!html.contains("HiddenDoc"));
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(
+        root.contains("<span class=\"muted folder-count\">1</span>"),
+        "{root}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1544,4 +1549,42 @@ async fn folder_paging_keeps_folder_and_names_are_escaped() {
     let html = body_string(t.get("/documents?folder=R%26D%20%3Cb%3E", &c).await).await;
     assert!(html.contains("folder=R%26D+%3Cb%3E&#38;page=2"), "{html}");
     assert!(!html.contains("<b>"));
+}
+
+fn rename_tag_raw(t: &TestApp, c: &Client, from: &str, to: &str) {
+    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
+    u.with_db(|conn| {
+        conn.execute("UPDATE tags SET name = ?1 WHERE name = ?2", (to, from))?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whitespace_legacy_tag_is_reachable_by_raw_name() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "SpacedDoc", b"a", "X").await;
+    rename_tag_raw(&t, &c, "X", " x ");
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(root.contains("href=\"/documents?folder=+x+\""), "{root}");
+    let html = body_string(t.get("/documents?folder=+x+", &c).await).await;
+    assert!(html.contains("SpacedDoc"), "{html}");
+    assert!(!html.contains("data-empty"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_legacy_root_folder_can_be_deleted() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "D", b"a", "X").await;
+    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
+    u.with_db(|conn| {
+        conn.execute("DELETE FROM documents", [])?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
+    rename_tag_raw(&t, &c, "X", "A/");
+    let html = body_string(t.get("/documents?folder=A%2F", &c).await).await;
+    assert!(html.contains("data-empty"), "{html}");
 }

@@ -19,7 +19,7 @@
 </section>
 
 {% if folder.path.is_some() -%}
-<nav class="breadcrumb" aria-label="Folder">
+<nav class="breadcrumb" aria-label="Folder"{% if folder.can_delete %} data-empty{% endif %}>
 {% for crumb in folder.crumbs -%}
 {% if !loop.last %}<a href="{{ crumb.url }}">{{ crumb.name }}</a><span class="muted" aria-hidden="true"> / </span>{% else %}<span aria-current="page">{{ crumb.name }}</span>{% endif -%}
 {% endfor -%}

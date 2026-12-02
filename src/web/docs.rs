@@ -668,8 +668,13 @@ struct FolderView {
     crumbs: Vec<Crumb>,
     subfolders: Vec<FolderTile>,
     /// No documents at or below this folder (the delete form's gate).
-    #[allow(dead_code)] // read by the delete form (next task)
     can_delete: bool,
+}
+
+/// The folder param by raw name: legacy tags may carry spaces, so it is not
+/// trimmed. Only an empty value means the root.
+fn raw_folder(q: &ListQuery) -> Option<String> {
+    q.folder.clone().filter(|f| !f.is_empty())
 }
 
 fn folder_url(path: &str) -> String {
@@ -713,12 +718,21 @@ async fn folder_view(
     let (entries, own) = db(&session.unlocked, move |c| {
         let f = web_filter();
         let entries = folder_entries(c, &f, lookup.as_deref())?;
-        // Own subtree count, from the parent's listing (`None`: unknown).
+        // Own subtree count (`None`: unknown). A legacy name that is not a
+        // valid path is listed at the root, so look there before the parent.
         let own = match &lookup {
-            Some(p) => folder_entries(c, &f, crate::folders::parent(p))?
-                .into_iter()
-                .find(|e| &e.path == p)
-                .map(|e| e.count),
+            Some(p) => {
+                let mut found = None;
+                for parent in [None, crate::folders::parent(p)] {
+                    found = folder_entries(c, &f, parent)?
+                        .into_iter()
+                        .find(|e| &e.path == p);
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                found.map(|e| e.count)
+            }
             None => None,
         };
         Ok::<_, anyhow::Error>((entries, own))
@@ -867,7 +881,7 @@ async fn run_query(
     let q = non_empty(&query.q);
     let criteria = ListFilter {
         tags_all: match surface {
-            Surface::Documents => non_empty(&query.folder),
+            Surface::Documents => raw_folder(query),
             Surface::Search => None,
         }
         .or_else(|| non_empty(&query.tag))
@@ -1016,7 +1030,7 @@ async fn list_page(
     vary_htmx(if is_htmx(&headers) {
         render(&ResultsPartial { results })
     } else {
-        let folder = match folder_view(&session, non_empty(&query.folder)).await {
+        let folder = match folder_view(&session, raw_folder(&query)).await {
             Ok(v) => v,
             Err(r) => return r,
         };
