@@ -37,8 +37,9 @@ use crate::find::{Found, Mode, Outcome, Request as FindRequest, find};
 use crate::keyring::Unlocked;
 use crate::user_db::vectors::embed_status_words;
 use crate::user_db::{
-    Channel, Document, Level, ListFilter, TextStatus, Viewer, document_overrides, effective_level,
-    folder_entries, get_access_defaults, get_document, list_tags_visible, set_document_access,
+    Channel, Document, FolderError, Level, ListFilter, RenameOutcome, TextStatus, Viewer,
+    all_folder_paths, document_overrides, effective_level, folder_entries, get_access_defaults,
+    get_document, list_tags_visible, set_document_access,
 };
 
 const PAGE_SIZE: u32 = 50;
@@ -73,6 +74,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/documents/{id}/delete", post(delete))
         .route("/documents/{id}/retry", post(retry))
         .route("/documents/{id}/access", post(set_access))
+        .route("/documents/{id}/folder", post(doc_folder))
+        .route("/folders/create", post(folder_create))
+        .route("/folders/rename", post(folder_rename))
+        .route("/folders/delete", post(folder_delete))
         .route(
             "/api/upload",
             post(upload)
@@ -1187,6 +1192,8 @@ struct DetailPage {
     preview_image: bool,
     switches: Vec<SwitchRow>,
     embed_status: &'static str,
+    /// Every folder path, for the folder picker's `<datalist>`.
+    folder_paths: Vec<String>,
 }
 
 fn mime_essence(mime: &str) -> String {
@@ -1252,8 +1259,12 @@ async fn detail_page(CurrentUser(session): CurrentUser, Path(id): Path<String>) 
         Err(r) => return r,
     };
     let doc_id = doc.id.clone();
-    let (switches, embed_status) = match db(&session.unlocked, move |c| {
-        Ok::<_, anyhow::Error>((switch_rows(c, &doc_id)?, embed_status_words(c, &doc_id)?))
+    let (switches, embed_status, folder_paths) = match db(&session.unlocked, move |c| {
+        Ok::<_, anyhow::Error>((
+            switch_rows(c, &doc_id)?,
+            embed_status_words(c, &doc_id)?,
+            all_folder_paths(c)?,
+        ))
     })
     .await
     {
@@ -1298,6 +1309,7 @@ async fn detail_page(CurrentUser(session): CurrentUser, Path(id): Path<String>) 
         full,
         switches,
         embed_status,
+        folder_paths,
     })
 }
 
@@ -1601,6 +1613,207 @@ async fn set_access(
         Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
         Ok(Err(e)) => internal(e),
         Err(r) => r,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Folders
+// ---------------------------------------------------------------------------
+
+fn text(status: StatusCode, msg: String) -> Response {
+    (status, msg).into_response()
+}
+
+fn folder_error(e: FolderError) -> Response {
+    match e {
+        FolderError::Invalid(p) => err(StatusCode::UNPROCESSABLE_ENTITY, p.message()),
+        FolderError::IntoItself => err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A folder cannot be moved into itself",
+        ),
+        FolderError::NotFound => StatusCode::NOT_FOUND.into_response(),
+        FolderError::NotEmpty => err(
+            StatusCode::CONFLICT,
+            "This folder still has documents. Move or delete them first.",
+        ),
+        FolderError::Db(e) => internal(e),
+    }
+}
+
+/// The folder above `path` as a page URL; the Documents root for a top-level
+/// folder or a legacy name that is not a clean path (listed at the root).
+fn parent_url(path: &str) -> String {
+    let parent = match crate::folders::validate_path(path) {
+        Ok(clean) if clean == path => crate::folders::parent(path),
+        _ => None,
+    };
+    parent.map_or_else(|| "/documents".to_owned(), folder_url)
+}
+
+#[derive(Deserialize)]
+struct FolderCreateForm {
+    #[serde(default)]
+    parent: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn folder_create(
+    CurrentUser(session): CurrentUser,
+    headers: HeaderMap,
+    CsrfForm(form): CsrfForm<FolderCreateForm>,
+) -> Response {
+    let raw = if form.parent.trim().is_empty() {
+        form.name
+    } else {
+        format!("{}/{}", form.parent, form.name)
+    };
+    let path = match crate::folders::validate_path(&raw) {
+        Ok(p) => p,
+        Err(e) => return folder_error(FolderError::Invalid(e)),
+    };
+    let p = path.clone();
+    match db(&session.unlocked, move |c| {
+        crate::user_db::create_folder(c, &p)
+    })
+    .await
+    {
+        Ok(Ok(())) => redirect_to(&headers, &folder_url(&path)),
+        Ok(Err(e)) => internal(e),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct FolderRenameForm {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    confirm: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "folder_confirm.html")]
+struct FolderConfirmPage {
+    page: Page,
+    from: String,
+    to: String,
+    documents: usize,
+    cancel_url: String,
+}
+
+/// `from` is the exact existing name (a legacy malformed name can be fixed);
+/// `to` is validated.
+async fn folder_rename(
+    CurrentUser(session): CurrentUser,
+    headers: HeaderMap,
+    CsrfForm(form): CsrfForm<FolderRenameForm>,
+) -> Response {
+    let to = match crate::folders::validate_path(&form.to) {
+        Ok(p) => p,
+        Err(e) => return folder_error(FolderError::Invalid(e)),
+    };
+    let confirmed = form.confirm.as_deref() == Some("on");
+    let (from, target) = (form.from.clone(), to.clone());
+    let outcome = match db(&session.unlocked, move |c| {
+        crate::user_db::rename_folder(c, &from, &target, confirmed)
+    })
+    .await
+    {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return folder_error(e),
+        Err(r) => return r,
+    };
+    match outcome {
+        RenameOutcome::Done { .. } => redirect_to(&headers, &folder_url(&to)),
+        RenameOutcome::NeedsConfirm { documents } => render(&FolderConfirmPage {
+            page: Page::for_session(&session),
+            cancel_url: folder_url(&form.from),
+            from: form.from,
+            to,
+            documents,
+        }),
+        RenameOutcome::BlockedByTokens(names) => text(
+            StatusCode::CONFLICT,
+            format!(
+                "This would merge away a folder that these access tokens are limited to: {}. \
+                 Edit them in Settings first.",
+                names.join(", ")
+            ),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct FolderDeleteForm {
+    #[serde(default)]
+    path: String,
+}
+
+/// `path` is the exact existing name, so a legacy name can be deleted too.
+async fn folder_delete(
+    CurrentUser(session): CurrentUser,
+    headers: HeaderMap,
+    CsrfForm(form): CsrfForm<FolderDeleteForm>,
+) -> Response {
+    let path = form.path;
+    let p = path.clone();
+    match db(&session.unlocked, move |c| {
+        crate::user_db::delete_folder(c, &p)
+    })
+    .await
+    {
+        Ok(Ok(())) => redirect_to(&headers, &parent_url(&path)),
+        Ok(Err(e)) => folder_error(e),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct DocFolderForm {
+    #[serde(default)]
+    folder: String,
+}
+
+/// Files the document into a folder: adds the (strictly validated) path to
+/// its tags through `edit_document`, so the tag rules apply as for an edit.
+async fn doc_folder(
+    CurrentUser(session): CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    CsrfForm(form): CsrfForm<DocFolderForm>,
+) -> Response {
+    let folder = match crate::folders::validate_path(&form.folder) {
+        Ok(p) => p,
+        Err(e) => return folder_error(FolderError::Invalid(e)),
+    };
+    let (u, doc_id) = (session.unlocked.clone(), id.clone());
+    let result = tokio::task::spawn_blocking(move || {
+        u.with_db(|c| {
+            let viewer = Viewer::web();
+            let seen = viewer.document(c, &doc_id)?.ok_or(DocError::NotFound)?;
+            let mut tags = seen.doc.tags;
+            if !tags.contains(&folder) {
+                tags.push(folder);
+            }
+            crate::documents::edit_document(
+                c,
+                &viewer,
+                &doc_id,
+                &crate::documents::Edit {
+                    tags: Some(&tags),
+                    ..Default::default()
+                },
+                now(),
+            )
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => redirect_to(&headers, &format!("/documents/{id}")),
+        Ok(Err(e)) => doc_error(e),
+        Err(e) => internal(e),
     }
 }
 

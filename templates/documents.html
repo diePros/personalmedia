@@ -19,7 +19,7 @@
 </section>
 
 {% if folder.path.is_some() -%}
-<nav class="breadcrumb" aria-label="Folder"{% if folder.can_delete %} data-empty{% endif %}>
+<nav class="breadcrumb" aria-label="Folder">
 {% for crumb in folder.crumbs -%}
 {% if !loop.last %}<a href="{{ crumb.url }}">{{ crumb.name }}</a><span class="muted" aria-hidden="true"> / </span>{% else %}<span aria-current="page">{{ crumb.name }}</span>{% endif -%}
 {% endfor -%}
@@ -32,6 +32,36 @@
 {% endfor -%}
 </ul>
 {% endif -%}
+<details class="folder-manage"{% if folder.path.is_some() %} open{% endif %}>
+<summary>Manage folders</summary>
+<form method="post" action="/folders/create" class="stack">
+<input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
+<input type="hidden" name="parent" value="{{ folder.path.as_deref().unwrap_or_default() }}">
+<div>
+<label for="folder-new">New folder</label>
+<input type="text" id="folder-new" name="name" required maxlength="200">
+</div>
+<button type="submit">Create folder</button>
+</form>
+{% if let Some(path) = folder.path -%}
+<form method="post" action="/folders/rename" class="stack">
+<input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
+<input type="hidden" name="from" value="{{ path }}">
+<div>
+<label for="folder-to">Rename or move (full path, e.g. Finance/Taxes)</label>
+<input type="text" id="folder-to" name="to" value="{{ path }}" required maxlength="200">
+</div>
+<button type="submit">Rename or move</button>
+</form>
+{% if folder.can_delete -%}
+<form method="post" action="/folders/delete" class="stack">
+<input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
+<input type="hidden" name="path" value="{{ path }}">
+<button type="submit" class="danger">Delete this empty folder</button>
+</form>
+{% endif -%}
+{% endif -%}
+</details>
 
 <div id="results" aria-live="polite">
 {% include "_results.html" %}

@@ -57,6 +57,19 @@
 </div>
 <button type="submit">Save</button>
 </form>
+<form method="post" action="/documents/{{ id }}/folder" class="stack">
+<input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
+<div>
+<label for="folder">Folder (adds it to the tags)</label>
+<input type="text" id="folder" name="folder" list="folder-paths" required maxlength="200" placeholder="e.g. Finance/Taxes">
+<datalist id="folder-paths">
+{% for path in folder_paths -%}
+<option value="{{ path }}">
+{% endfor -%}
+</datalist>
+</div>
+<button type="submit">Add to folder</button>
+</form>
 
 <h2>Access</h2>
 <form method="post" action="/documents/{{ id }}/access" class="stack">

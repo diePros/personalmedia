@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Merge folders · PMS{% endblock %}
+{% block content %}
+<h1>Merge folders?</h1>
+<p>Folder <strong>{{ to }}</strong> already exists. Moving <strong>{{ from }}</strong> there merges them: {{ documents }} {% if documents == 1 %}document{% else %}documents{% endif %} will be filed under the existing folders.</p>
+<form method="post" action="/folders/rename" class="stack">
+<input type="hidden" name="csrf" value="{{ page.csrf.as_deref().unwrap_or_default() }}">
+<input type="hidden" name="from" value="{{ from }}">
+<input type="hidden" name="to" value="{{ to }}">
+<input type="hidden" name="confirm" value="on">
+<button type="submit">Merge</button>
+</form>
+<p><a class="action-link" href="{{ cancel_url }}">Cancel</a></p>
+{% endblock %}

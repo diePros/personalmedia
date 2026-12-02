@@ -1570,7 +1570,7 @@ async fn whitespace_legacy_tag_is_reachable_by_raw_name() {
     assert!(root.contains("href=\"/documents?folder=+x+\""), "{root}");
     let html = body_string(t.get("/documents?folder=+x+", &c).await).await;
     assert!(html.contains("SpacedDoc"), "{html}");
-    assert!(!html.contains("data-empty"));
+    assert!(!html.contains("action=\"/folders/delete\""));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1586,5 +1586,278 @@ async fn empty_legacy_root_folder_can_be_deleted() {
     .unwrap();
     rename_tag_raw(&t, &c, "X", "A/");
     let html = body_string(t.get("/documents?folder=A%2F", &c).await).await;
-    assert!(html.contains("data-empty"), "{html}");
+    assert!(html.contains("action=\"/folders/delete\""), "{html}");
+}
+
+fn doc_tags_of(t: &TestApp, c: &Client, id: &str) -> Vec<String> {
+    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
+    u.with_db(|conn| personal_media::user_db::get_document(conn, id))
+        .unwrap()
+        .unwrap()
+        .tags
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_folder_shows_empty_folder() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let resp = t
+        .post_form(
+            "/folders/create",
+            &[("parent", ""), ("name", " Projects ")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(header_str(&resp, "location"), "/documents?folder=Projects");
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(
+        root.contains("href=\"/documents?folder=Projects\""),
+        "{root}"
+    );
+    let resp = t
+        .post_form(
+            "/folders/create",
+            &[("parent", "Projects"), ("name", "R&D 2026")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(
+        header_str(&resp, "location"),
+        "/documents?folder=Projects%2FR%26D+2026"
+    );
+    let html = body_string(t.get("/documents?folder=Projects%2FR%26D+2026", &c).await).await;
+    // An empty folder offers the management forms, Delete included.
+    assert!(html.contains("action=\"/folders/create\""), "{html}");
+    assert!(html.contains("action=\"/folders/rename\""));
+    assert!(html.contains("action=\"/folders/delete\""));
+    assert!(html.contains("value=\"Projects/R&#38;D 2026\""), "{html}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_folder_rejects_bad_name() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let resp = t
+        .post_form("/folders/create", &[("parent", ""), ("name", "a//b")], &c)
+        .await;
+    assert_eq!(resp.status(), 422);
+    assert!(body_string(resp).await.contains("empty segment"));
+    let resp = t
+        .post_form("/folders/create", &[("parent", ""), ("name", "  ")], &c)
+        .await;
+    assert_eq!(resp.status(), 422);
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(!root.contains("folder-grid"), "{root}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_folder_moves_documents_and_redirects() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let id = upload_at(&t, &c, "TaxDoc", b"a", "Finance/Taxes").await;
+    let resp = t
+        .post_form(
+            "/folders/rename",
+            &[("from", "Finance"), ("to", "Money & Co")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(
+        header_str(&resp, "location"),
+        "/documents?folder=Money+%26+Co"
+    );
+    let html = body_string(t.get("/documents?folder=Money+%26+Co%2FTaxes", &c).await).await;
+    assert!(html.contains("TaxDoc"), "{html}");
+    assert_eq!(doc_tags_of(&t, &c, &id), ["Money & Co/Taxes"]);
+    // Unknown source folder.
+    let resp = t
+        .post_form("/folders/rename", &[("from", "Nope"), ("to", "X")], &c)
+        .await;
+    assert_eq!(resp.status(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_onto_existing_shows_confirm_then_merges() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let a = upload_at(&t, &c, "DocA", b"a", "Old<i>").await;
+    let b = upload_at(&t, &c, "DocB", b"b", "Dst").await;
+    let resp = t
+        .post_form("/folders/rename", &[("from", "Old<i>"), ("to", "Dst")], &c)
+        .await;
+    assert_eq!(resp.status(), 200);
+    let html = body_string(resp).await;
+    assert!(!html.contains("<i>"), "{html}");
+    assert!(html.contains("Old&#60;i&#62;"), "{html}");
+    assert!(html.contains("Dst"));
+    assert!(html.contains("1 document"), "{html}");
+    assert!(html.contains("name=\"confirm\" value=\"on\""), "{html}");
+    assert!(html.contains("action=\"/folders/rename\""));
+    // Nothing changed yet.
+    assert_eq!(doc_tags_of(&t, &c, &a), ["Old<i>"]);
+    let resp = t
+        .post_form(
+            "/folders/rename",
+            &[("from", "Old<i>"), ("to", "Dst"), ("confirm", "on")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(header_str(&resp, "location"), "/documents?folder=Dst");
+    assert_eq!(doc_tags_of(&t, &c, &a), ["Dst"]);
+    assert_eq!(doc_tags_of(&t, &c, &b), ["Dst"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_merge_blocked_by_token_is_409() {
+    use personal_media::user_db::{Access, Content, TokenMeta, TokenScope, insert_token_meta};
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "DocA", b"a", "Src").await;
+    upload_at(&t, &c, "DocB", b"b", "Dst").await;
+    let u = t.state.sessions.get(&c.cookie).unwrap().unlocked;
+    u.with_db(|conn| {
+        let src: i64 =
+            conn.query_row("SELECT id FROM tags WHERE name = 'Src'", [], |r| r.get(0))?;
+        insert_token_meta(
+            conn,
+            &TokenMeta {
+                id: "tok1".into(),
+                name: "Claude <desktop>".into(),
+                scope: TokenScope {
+                    access: Access::Read,
+                    content: Content::FullText,
+                    tags: Some(vec![src]),
+                },
+                created_at: 1,
+                last_used_at: None,
+                grant: None,
+            },
+        )?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
+    let resp = t
+        .post_form(
+            "/folders/rename",
+            &[("from", "Src"), ("to", "Dst"), ("confirm", "on")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 409);
+    // Plain text (served with nosniff), so the name needs no HTML escaping.
+    assert!(header_str(&resp, "content-type").starts_with("text/plain"));
+    let body = body_string(resp).await;
+    assert!(body.contains("Claude <desktop>"), "{body}");
+    assert!(body.contains("Edit them"), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_into_itself_is_422() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "D", b"a", "A/B").await;
+    let resp = t
+        .post_form("/folders/rename", &[("from", "A"), ("to", "A/B/C")], &c)
+        .await;
+    assert_eq!(resp.status(), 422);
+    let resp = t
+        .post_form("/folders/rename", &[("from", "A"), ("to", "x//y")], &c)
+        .await;
+    assert_eq!(resp.status(), 422);
+    assert!(body_string(resp).await.contains("empty segment"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_empty_folder_ok_and_nonempty_409() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "D", b"a", "Full").await;
+    let resp = t
+        .post_form(
+            "/folders/create",
+            &[("parent", "Empty"), ("name", "Sub")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    let resp = t
+        .post_form("/folders/delete", &[("path", "Empty/Sub")], &c)
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(header_str(&resp, "location"), "/documents?folder=Empty");
+    let resp = t
+        .post_form("/folders/delete", &[("path", "Full")], &c)
+        .await;
+    assert_eq!(resp.status(), 409);
+    let resp = t
+        .post_form("/folders/delete", &[("path", "Nope")], &c)
+        .await;
+    assert_eq!(resp.status(), 404);
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(root.contains("folder=Full"));
+    assert!(!root.contains("folder=Empty%2FSub"));
+    // The folder page of a non-empty folder has no Delete form.
+    let html = body_string(t.get("/documents?folder=Full", &c).await).await;
+    assert!(!html.contains("action=\"/folders/delete\""), "{html}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_folder_picker_adds_tag() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    upload_at(&t, &c, "Other", b"o", "Home/Bills").await;
+    let id = upload_at(&t, &c, "Doc", b"a", "x").await;
+    let html = body_string(t.get(&format!("/documents/{id}"), &c).await).await;
+    assert!(html.contains("<datalist id=\"folder-paths\">"), "{html}");
+    assert!(html.contains("<option value=\"Home/Bills\">"), "{html}");
+    assert!(html.contains("<option value=\"Home\">"), "{html}");
+    assert!(html.contains("list=\"folder-paths\""));
+    assert!(html.contains(&format!("action=\"/documents/{id}/folder\"")));
+    let resp = t
+        .post_form(
+            &format!("/documents/{id}/folder"),
+            &[("folder", " Home / Bills ")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 303);
+    assert_eq!(header_str(&resp, "location"), format!("/documents/{id}"));
+    assert_eq!(doc_tags_of(&t, &c, &id), ["Home/Bills", "x"]);
+    let resp = t
+        .post_form(
+            &format!("/documents/{id}/folder"),
+            &[("folder", "a//b")],
+            &c,
+        )
+        .await;
+    assert_eq!(resp.status(), 422);
+    let resp = t
+        .post_form("/documents/nope/folder", &[("folder", "A")], &c)
+        .await;
+    assert_eq!(resp.status(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_routes_require_csrf() {
+    let t = TestApp::new();
+    let c = t.session_for("alice");
+    let id = upload_at(&t, &c, "D", b"a", "Keep").await;
+    let doc_folder = format!("/documents/{id}/folder");
+    let cases: [(&str, &[(&str, &str)]); 4] = [
+        ("/folders/create", &[("parent", ""), ("name", "New")]),
+        ("/folders/rename", &[("from", "Keep"), ("to", "Moved")]),
+        ("/folders/delete", &[("path", "Keep")]),
+        (&doc_folder, &[("folder", "Other")]),
+    ];
+    for (path, fields) in cases {
+        let resp = t.post_form_raw(path, fields, &c).await;
+        assert_eq!(resp.status(), 403, "{path}");
+    }
+    assert_eq!(doc_tags_of(&t, &c, &id), ["Keep"]);
+    let root = body_string(t.get("/documents", &c).await).await;
+    assert!(!root.contains("folder=New"));
 }
